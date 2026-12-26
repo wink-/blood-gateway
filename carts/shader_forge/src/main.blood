@@ -1,5 +1,5 @@
-// Cartridge 5: Shader Forge (Gateway ABI v3)
-// Universal WebGPU/WebGL2 cartridge shipping WGSL + GLSL ES 3.00 inside Blood WASM.
+// Cartridge 5: Shader Forge (Gateway ABI v4)
+// Universal WebGPU/WebGL2 cartridge shipping WGSL + Compute WGSL + GLSL ES 3.00 inside Blood WASM.
 // Pure Blood orbital camera + spring-damped 8-node crystal attractor rig + semantic tree.
 namespace cart_forge
 
@@ -258,7 +258,7 @@ pub fn cart_desc(mut out: [u32]) -> u32 {
         mut out,
         CART_ID,
         gw_abi.CART_KIND_CUSTOM_SHADER,
-        gw_abi.CAP_GPU_COMPUTE | gw_abi.CAP_CPU_FALLBACK | gw_abi.CAP_INTERACTIVE_DRAG | gw_abi.CAP_CUSTOM_SHADER | gw_abi.CAP_SEMANTIC_TREE,
+        gw_abi.CAP_GPU_COMPUTE | gw_abi.CAP_CPU_FALLBACK | gw_abi.CAP_INTERACTIVE_DRAG | gw_abi.CAP_CUSTOM_SHADER | gw_abi.CAP_SEMANTIC_TREE | gw_abi.CAP_CUSTOM_COMPUTE,
         128u32,
         128u32,
         48u32,
@@ -450,6 +450,13 @@ pub fn plan_frame_with_sink(
     ctrl[gw_abi.CTRL_GPU_DIRTY] = 0u32
 
     cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_UPLOAD_BUFFER, gw_abi.BUF_SCENE_AUX, 0u32, gw_abi.SRC_AUX, 0u32, AUX_BYTES, 0u32, 0u32)
+    let compute_passes: u32 = 0u32
+    if gpu_compute != 0u32 {
+        let ping_pong: u32 = ctrl[gw_abi.CTRL_PING_PONG] & 1u32
+        cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_DISPATCH_COMPUTE, gw_abi.PIPE_CUSTOM_COMPUTE, 8u32, 8u32, 1u32, ping_pong, ring_off, 0u32)
+        ctrl[gw_abi.CTRL_PING_PONG] = ping_pong ^ 1u32
+        compute_passes = 1u32
+    }
     cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_BEGIN_RENDER_PASS, clear_r, clear_g, clear_b, clear_a, 0u32, 0u32, 0u32)
     cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_DRAW_FULLSCREEN, gw_abi.PIPE_RENDER_CUSTOM_FS, 0u32, 3u32, 1u32, ring_off, theme_light, steps)
     cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_END_RENDER_PASS, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32)
@@ -458,7 +465,7 @@ pub fn plan_frame_with_sink(
     gw_abi.lifecycle_commit_slot(mut ctrl, slot, serial)
     ctrl[gw_abi.CTRL_LAST_CMDS] = cc
     ctrl[gw_abi.CTRL_LAST_UPLOAD] = upload_bytes
-    gw_abi.GpuSink.finish(mut cmd, cc, upload_bytes, slot, serial, ctrl[gw_abi.CTRL_IN_FLIGHT], 0u32)
+    gw_abi.GpuSink.finish(mut cmd, cc, upload_bytes, slot, serial, ctrl[gw_abi.CTRL_IN_FLIGHT], compute_passes)
     cc
 }
 
@@ -507,6 +514,7 @@ pub fn semantic_json_with_sink(
     let cam_yaw: f32 = gw_abi.safe_f32(aux[36], 0.0)
     let cam_pitch: f32 = gw_abi.safe_f32(aux[37], 0.0)
     let wb: u32 = wgsl_byte_len().to_u32()
+    let cwb: u32 = compute_wgsl_byte_len().to_u32()
     let gb: u32 = glsl_byte_len().to_u32()
 
     let p: u32 = gw_abi.SceneSink.begin_doc(mut out, 0u32)
@@ -519,6 +527,7 @@ pub fn semantic_json_with_sink(
     p = gw_abi.SceneSink.field_f32_2dp(mut out, p, "orbit", orbit, true)
     p = gw_abi.SceneSink.field_f32_2dp(mut out, p, "shock", shock, true)
     p = gw_abi.SceneSink.field_u32(mut out, p, "wgsl_bytes", wb, true)
+    p = gw_abi.SceneSink.field_u32(mut out, p, "compute_wgsl_bytes", cwb, true)
     p = gw_abi.SceneSink.field_u32(mut out, p, "glsl_bytes", gb, true)
     p = gw_abi.SceneSink.field_f32_2dp(mut out, p, "cam_yaw", cam_yaw, true)
     p = gw_abi.SceneSink.field_f32_2dp(mut out, p, "cam_pitch", cam_pitch, true)
@@ -537,6 +546,15 @@ pub fn cart_semantic_json(
     provide { gw_abi.SceneSink.JsonWriter } {
         semantic_json_with_sink(ctrl, state, aux, uniforms, mut out)
     }
+}
+
+@export("cart_compute_wgsl")
+pub fn cart_compute_wgsl(pipe_id: u32, mut out: [u8]) -> u32 {
+    if pipe_id != gw_abi.PIPE_CUSTOM_COMPUTE { return 0u32 }
+    let total: u64 = emit_compute_wgsl(mut out, false)
+    if out.len() == 0 { return total.to_u32() }
+    if out.len() < total { return 0u32 }
+    emit_compute_wgsl(mut out, true).to_u32()
 }
 
 @export("cart_root")
@@ -561,6 +579,7 @@ pub fn root(flag: u32) -> u32 {
         let _ = cart_semantic_json(ctrl, st, aux, uni, mut sem)
         let _ = cart_shader_wgsl(gw_abi.PIPE_RENDER_CUSTOM_FS, mut sh)
         let _ = cart_shader_glsl(gw_abi.PIPE_RENDER_CUSTOM_FS, mut sh)
+        let _ = cart_compute_wgsl(gw_abi.PIPE_CUSTOM_COMPUTE, mut sh)
         let ep: u32 = ctrl[gw_abi.CTRL_EPOCH]
         let dg: u32 = ctrl[gw_abi.CTRL_DEVICE_GEN]
         let _ = cart_retire_fence(mut ctrl, ep, dg, 1u32)

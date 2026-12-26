@@ -1,16 +1,17 @@
-// Shared Gateway v3 ABI, Blood Voyage refinement types, FrameRing lifecycle,
-// exact generational Fence tracker, and zero-alloc binary command helpers.
+// Shared Gateway v4 ABI (backward-compatible superset of ABI v2 & v3), Blood Voyage
+// refinement types, FrameRing lifecycle, exact generational Fence tracker, and
+// zero-alloc binary command helpers.
 namespace gw_abi
 
-// Refinement types enforcing Gateway v3 invariants at compile/boundary sites.
+// Refinement types enforcing Gateway v4 invariants at compile/boundary sites.
 pub type RingSlot = u32 where self < 3u32
 pub type CartMode = u32 where self <= 2u32
-pub type CmdOp = u32 where self >= 1u32 && self <= 9u32
-pub type CartKind = u32 where self >= 1u32 && self <= 5u32
+pub type CmdOp = u32 where self >= 1u32 && self <= 10u32
+pub type CartKind = u32 where self >= 1u32 && self <= 6u32
 pub type NonZeroU32 = u32 where self > 0u32
 
-pub const ABI_MAGIC: u32 = 0x4757_5633u32
-pub const ABI_VERSION: u32 = 3u32
+pub const ABI_MAGIC: u32 = 0x4757_5634u32
+pub const ABI_VERSION: u32 = 4u32
 pub const DESC_LEN: u64 = 16
 
 pub const CTRL_LEN: u64 = 64
@@ -37,6 +38,7 @@ pub const CART_KIND_SDF: u32 = 2u32
 pub const CART_KIND_WAVE_MESH: u32 = 3u32
 pub const CART_KIND_CAD_RIG: u32 = 4u32
 pub const CART_KIND_CUSTOM_SHADER: u32 = 5u32
+pub const CART_KIND_INDEXED_MESH: u32 = 6u32
 
 pub const CAP_GPU_COMPUTE: u32 = 1u32
 pub const CAP_CPU_FALLBACK: u32 = 2u32
@@ -46,6 +48,29 @@ pub const CAP_SEMANTIC_TREE: u32 = 16u32
 pub const CAP_PATCH_PRODUCER: u32 = 32u32
 pub const CAP_PATCH_CONSUMER: u32 = 64u32
 pub const CAP_DYNAMIC_ASSEMBLY: u32 = 128u32
+pub const CAP_CUSTOM_COMPUTE: u32 = 256u32
+pub const CAP_INDEXED_MESH: u32 = 512u32
+pub const CAP_AUDIO_BUS: u32 = 1024u32
+pub const CAP_KEYBOARD_INPUT: u32 = 2048u32
+
+// Input bitmask constants (for `pdown: u32` when `CAP_KEYBOARD_INPUT` is set).
+pub const INPUT_PTR_DOWN: u32 = 1u32
+pub const INPUT_KEY_UP: u32 = 2u32
+pub const INPUT_KEY_DOWN: u32 = 4u32
+pub const INPUT_KEY_LEFT: u32 = 8u32
+pub const INPUT_KEY_RIGHT: u32 = 16u32
+pub const INPUT_KEY_JUMP: u32 = 32u32
+pub const INPUT_KEY_BOOST: u32 = 64u32
+
+// Audio/HUD bus offset inside `aux: [f32]`.
+pub const ARENA_BUS_OFF: u64 = 24000
+
+// Sound event mask bits.
+pub const SND_BUMP: u32 = 1u32
+pub const SND_ORB: u32 = 2u32
+pub const SND_JUMP: u32 = 4u32
+pub const SND_FALL: u32 = 8u32
+pub const SND_STAGE_CLEAR: u32 = 16u32
 
 // Control-block word offsets inside `ctrl: [u32]`.
 pub const CTRL_MAGIC_IDX: u64 = 0
@@ -81,7 +106,7 @@ pub const SLOT_RES_GEN: u64 = 4
 pub const CTRL_RETIRED_PENDING: u64 = 40
 pub const CTRL_RETIRED_RES_GEN: u64 = 41
 
-// Binary command opcodes (validated by `CmdOp = 1..=9`).
+// Binary command opcodes (validated by `CmdOp = 1..=10`).
 pub const CMD_BEGIN_FRAME: u32 = 1u32
 pub const CMD_UPLOAD_BUFFER: u32 = 2u32
 pub const CMD_DISPATCH_COMPUTE: u32 = 3u32
@@ -91,6 +116,8 @@ pub const CMD_END_RENDER_PASS: u32 = 6u32
 pub const CMD_SUBMIT_FENCE: u32 = 7u32
 pub const CMD_RETIRE_RESOURCE: u32 = 8u32
 pub const CMD_DRAW_FULLSCREEN: u32 = 9u32
+// Words: `op=10, pipe_id, vertex_count, index_count, ring_off, theme_light, flags, 0`
+pub const CMD_DRAW_INDEXED: u32 = 10u32
 
 // Logical GPU buffer IDs.
 pub const BUF_UNIFORM_RING: u32 = 1u32
@@ -98,6 +125,12 @@ pub const BUF_SIM_A: u32 = 2u32
 pub const BUF_SIM_B: u32 = 3u32
 pub const BUF_INST_CPU: u32 = 4u32
 pub const BUF_SCENE_AUX: u32 = 5u32
+// Interleaved 9 floats = 36 B/vert: `[px, py, pz, nx, ny, nz, r, g, b]`.
+pub const BUF_MESH_VERTS: u32 = 6u32
+// `u32` triangle indices packed in `aux` via `std.f32.from_bits(idx)`.
+pub const BUF_MESH_INDICES: u32 = 7u32
+pub const BUF_CUSTOM_STORAGE_A: u32 = 8u32
+pub const BUF_CUSTOM_STORAGE_B: u32 = 9u32
 
 // WASM linear-memory upload source tags.
 pub const SRC_UNIFORMS: u32 = 1u32
@@ -113,7 +146,15 @@ pub const PIPE_RENDER_CPU: u32 = 20u32
 pub const PIPE_RENDER_SDF: u32 = 30u32
 pub const PIPE_RENDER_WAVE_MESH: u32 = 40u32
 pub const PIPE_RENDER_CAD_RIG: u32 = 50u32
+pub const PIPE_RENDER_INDEXED_MESH: u32 = 60u32
 pub const PIPE_RENDER_CUSTOM_FS: u32 = 100u32
+pub const PIPE_CUSTOM_COMPUTE: u32 = 101u32
+
+/// Returns true when `bit` is set in input bitmask `mask`.
+@inline
+pub fn input_has(mask: u32, bit: u32) -> bool {
+    (mask & bit) != 0u32
+}
 
 /// Checked power-of-two alignment helper with entry contract.
 @inline

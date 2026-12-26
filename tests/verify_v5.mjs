@@ -5,22 +5,43 @@ import {
   compileCadWorkshopJsonToF32,
   encodeInputPacket32,
   decodeInputPacket32,
-} from '../web/gateway_v4.js';
+  buildBinaryStlFromAux,
+  INPUT_KEY_UP,
+  INPUT_KEY_DOWN,
+  INPUT_KEY_LEFT,
+  INPUT_KEY_RIGHT,
+  INPUT_KEY_JUMP,
+  INPUT_KEY_BOOST,
+} from '../web/gateway_v5.js';
 
-const ABI_MAGIC = 0x47575633;
-const ABI_VERSION = 3;
+const ABI_MAGIC = 0x47575634;
+const ABI_VERSION = 4;
 const CMD_MAGIC = 0x47574332;
 const CMD_VERSION = 2;
 const CMD_HDR_LEN = 8;
 const CMD_STRIDE = 8;
+const CMD_DISPATCH_COMPUTE = 3;
 const CMD_DRAW_INSTANCED = 5;
-const CMD_DRAW_FULLSCREEN = 9;
 const CMD_RETIRE_RESOURCE = 8;
+const CMD_DRAW_FULLSCREEN = 9;
+const CMD_DRAW_INDEXED = 10;
+
 const PIPE_RENDER_SDF = 30;
 const PIPE_RENDER_WAVE_MESH = 40;
 const PIPE_RENDER_CAD_RIG = 50;
+const PIPE_RENDER_INDEXED_MESH = 60;
 const PIPE_RENDER_CUSTOM_FS = 100;
+const PIPE_CUSTOM_COMPUTE = 101;
 const RING_SLOT_ALIGN = 256;
+
+const CAP_CUSTOM_COMPUTE = 256;
+const CAP_INDEXED_MESH = 512;
+const CAP_AUDIO_BUS = 1024;
+const CAP_KEYBOARD_INPUT = 2048;
+
+const ARENA_BUS_OFF = 24000;
+const MESH_INDEX_BYTE_OFF = 65536;
+const MESH_VERT_STRIDE_FLOATS = 9;
 
 const CAD_CONTACT_ACTIVE = 192;
 const CAD_CONTACT_X = 193;
@@ -156,7 +177,7 @@ function readSemanticJson(ex, ctrlPtr, ctrlElems, statePtr, stateElems, auxPtr, 
     const text = new TextDecoder().decode(new Uint8Array(ex.memory.buffer, outPtr, written));
     const parsed = JSON.parse(text);
     assert(typeof parsed.cartridge === 'string' && parsed.cartridge.length > 0, `${label} missing semantic cartridge`);
-    assert(Number.isInteger(parsed.kind) && parsed.kind >= 1 && parsed.kind <= 5, `${label} bad semantic kind: ${parsed.kind}`);
+    assert(Number.isInteger(parsed.kind) && parsed.kind >= 1 && parsed.kind <= 6, `${label} bad semantic kind: ${parsed.kind}`);
     assert(typeof parsed.state_hash === 'string' && /^0x[0-9a-f]{16}$/.test(parsed.state_hash), `${label} bad semantic state_hash: ${parsed.state_hash}`);
     return parsed;
   } finally {
@@ -200,6 +221,35 @@ function formatHash64(ex, uniPtr, uniElems) {
   return `0x${u[12].toString(16).padStart(8, '0')}${u[11].toString(16).padStart(8, '0')}`;
 }
 
+function assertValidIndexedMeshCmd(ex, cmdArr, auxPtr, auxElems, label) {
+  const b = findCmd(cmdArr, CMD_DRAW_INDEXED);
+  assert(b >= 0, `${label} missing CMD_DRAW_INDEXED`);
+  assert(cmdArr[b + 1] === PIPE_RENDER_INDEXED_MESH, `${label} expected PIPE_RENDER_INDEXED_MESH=60, got ${cmdArr[b + 1]}`);
+  const vertCount = cmdArr[b + 2] >>> 0;
+  const idxCount = cmdArr[b + 3] >>> 0;
+  const ringOff = cmdArr[b + 4] >>> 0;
+  assert(vertCount > 100, `${label} vertCount=${vertCount} expected > 100`);
+  assert(idxCount > 150 && idxCount % 3 === 0, `${label} bad idxCount=${idxCount}`);
+  assert(ringOff === (cmdArr[4] >>> 0) * RING_SLOT_ALIGN, `${label} ring_off mismatch`);
+
+  const verts = new Float32Array(ex.memory.buffer, auxPtr, vertCount * MESH_VERT_STRIDE_FLOATS);
+  for (let i = 0; i < verts.length; i++) {
+    assert(Number.isFinite(verts[i]), `${label} non-finite vertex float @${i}`);
+  }
+  const indices = new Uint32Array(ex.memory.buffer, auxPtr + MESH_INDEX_BYTE_OFF, idxCount);
+  for (let i = 0; i < idxCount; i++) {
+    assert(indices[i] < vertCount, `${label} index[${i}]=${indices[i]} >= vertCount=${vertCount}`);
+  }
+  assert(auxElems >= ARENA_BUS_OFF + 12, `${label} auxElems too small for ARENA_BUS_OFF`);
+  const bus = new Float32Array(ex.memory.buffer, auxPtr + ARENA_BUS_OFF * 4, 12);
+  for (let i = 0; i < 12; i++) {
+    assert(Number.isFinite(bus[i]), `${label} non-finite bus float @${i}`);
+  }
+  assert(Math.round(bus[8]) === vertCount, `${label} bus vert_count ${bus[8]} != ${vertCount}`);
+  assert(Math.round(bus[9]) === idxCount / 3, `${label} bus tri_count ${bus[9]} != ${idxCount / 3}`);
+  return { vertCount, idxCount, triCount: idxCount / 3 };
+}
+
 function runScenario(ex, gpuCompute, label = 'cart') {
   const { desc, meta } = readMetaAndDesc(ex);
   const ctrlElems = ex.cart_ctrl_len() >>> 0;
@@ -238,10 +288,24 @@ function runScenario(ex, gpuCompute, label = 'cart') {
       assert(cmd()[CMD_HDR_LEN + 4 * CMD_STRIDE + 1] === PIPE_RENDER_CAD_RIG, 'cad expected PIPE_RENDER_CAD_RIG');
     } else if (desc.kind === 5) {
       const b0 = findCmd(cmd(), CMD_DRAW_FULLSCREEN);
-      assert(b0 >= 0, 'shader_forge frame 0 missing CMD_DRAW_FULLSCREEN');
-      assert(cmd()[b0 + 1] === PIPE_RENDER_CUSTOM_FS, `shader_forge expected PIPE_RENDER_CUSTOM_FS=100, got ${cmd()[b0 + 1]}`);
-      assert(cmd()[b0 + 5] === cmd()[4] * RING_SLOT_ALIGN, `shader_forge frame 0 ring_off mismatch: ${cmd()[b0 + 5]} vs ${cmd()[4] * RING_SLOT_ALIGN}`);
-      assert(cmd()[b0 + 7] === Math.round(uniF()[7]) && cmd()[b0 + 7] > 0, `shader_forge frame 0 steps mismatch: ${cmd()[b0 + 7]} vs ${uniF()[7]}`);
+      assert(b0 >= 0, `${label} frame 0 missing CMD_DRAW_FULLSCREEN`);
+      assert(cmd()[b0 + 1] === PIPE_RENDER_CUSTOM_FS, `${label} expected PIPE_RENDER_CUSTOM_FS=100, got ${cmd()[b0 + 1]}`);
+      assert(cmd()[b0 + 5] === cmd()[4] * RING_SLOT_ALIGN, `${label} frame 0 ring_off mismatch: ${cmd()[b0 + 5]} vs ${cmd()[4] * RING_SLOT_ALIGN}`);
+      assert(cmd()[b0 + 7] === Math.round(uniF()[7]) && cmd()[b0 + 7] > 0, `${label} frame 0 steps mismatch: ${cmd()[b0 + 7]} vs ${uniF()[7]}`);
+      if ((desc.caps & CAP_CUSTOM_COMPUTE) !== 0) {
+        const dc = findCmd(cmd(), CMD_DISPATCH_COMPUTE);
+        if (gpuCompute) {
+          assert(dc >= 0, `${label} gpu frame 0 missing CMD_DISPATCH_COMPUTE`);
+          assert(cmd()[dc + 1] === PIPE_CUSTOM_COMPUTE, `${label} expected PIPE_CUSTOM_COMPUTE=101, got ${cmd()[dc + 1]}`);
+          assert(cmd()[dc + 2] === 8 && cmd()[dc + 3] === 8 && cmd()[dc + 4] === 1, `${label} bad workgroups`);
+          assert(cmd()[7] === 1, `${label} gpu frame 0 expected compute_passes=1, got ${cmd()[7]}`);
+        } else {
+          assert(dc === -1, `${label} cpu frame 0 should not emit CMD_DISPATCH_COMPUTE`);
+          assert(cmd()[7] === 0, `${label} cpu frame 0 expected compute_passes=0, got ${cmd()[7]}`);
+        }
+      }
+    } else if (desc.kind === 6) {
+      assertValidIndexedMeshCmd(ex, cmd(), auxPtr, auxElems, `${label}.f0`);
     }
 
     ex.cart_action(ctrlPtr, ctrlElems, statePtr, stateElems, unit, 0.15, -0.1, 2.2, 0.85, gpuCompute ? 1 : 0);
@@ -249,18 +313,22 @@ function runScenario(ex, gpuCompute, label = 'cart') {
     assert(c1 >= 7, `${label} frame 1 failed (${c1})`);
     if (desc.kind === 5) {
       const b1 = findCmd(cmd(), CMD_DRAW_FULLSCREEN);
-      assert(b1 >= 0 && cmd()[b1 + 1] === PIPE_RENDER_CUSTOM_FS, 'shader_forge frame 1 draw cmd invalid');
-      assert(cmd()[b1 + 5] === cmd()[4] * RING_SLOT_ALIGN, 'shader_forge frame 1 ring_off mismatch');
-      assert(cmd()[b1 + 7] === Math.round(uniF()[7]) && cmd()[b1 + 7] > 0, `shader_forge frame 1 steps mismatch: ${cmd()[b1 + 7]} vs ${uniF()[7]}`);
+      assert(b1 >= 0 && cmd()[b1 + 1] === PIPE_RENDER_CUSTOM_FS, `${label} frame 1 draw cmd invalid`);
+      assert(cmd()[b1 + 5] === cmd()[4] * RING_SLOT_ALIGN, `${label} frame 1 ring_off mismatch`);
+      assert(cmd()[b1 + 7] === Math.round(uniF()[7]) && cmd()[b1 + 7] > 0, `${label} frame 1 steps mismatch`);
+    } else if (desc.kind === 6) {
+      assertValidIndexedMeshCmd(ex, cmd(), auxPtr, auxElems, `${label}.f1`);
     }
 
     const c2 = ex.cart_plan_frame(ctrlPtr, ctrlElems, cmdPtr, cmdElems, statePtr, stateElems, auxPtr, auxElems, uniPtr, uniElems, unit, 0.016, 1.6, -0.1, 0.1, 0, 2, meta.p0.def, meta.p1.def, 1, gpuCompute ? 1 : 0) >>> 0;
     assert(c2 >= 7, `${label} frame 2 failed (${c2})`);
     if (desc.kind === 5) {
       const b2 = findCmd(cmd(), CMD_DRAW_FULLSCREEN);
-      assert(b2 >= 0 && cmd()[b2 + 1] === PIPE_RENDER_CUSTOM_FS, 'shader_forge frame 2 draw cmd invalid');
-      assert(cmd()[b2 + 5] === cmd()[4] * RING_SLOT_ALIGN, 'shader_forge frame 2 ring_off mismatch');
-      assert(cmd()[b2 + 7] === Math.round(uniF()[7]) && cmd()[b2 + 7] > 0, `shader_forge frame 2 steps mismatch: ${cmd()[b2 + 7]} vs ${uniF()[7]}`);
+      assert(b2 >= 0 && cmd()[b2 + 1] === PIPE_RENDER_CUSTOM_FS, `${label} frame 2 draw cmd invalid`);
+      assert(cmd()[b2 + 5] === cmd()[4] * RING_SLOT_ALIGN, `${label} frame 2 ring_off mismatch`);
+      assert(cmd()[b2 + 7] === Math.round(uniF()[7]) && cmd()[b2 + 7] > 0, `${label} frame 2 steps mismatch`);
+    } else if (desc.kind === 6) {
+      assertValidIndexedMeshCmd(ex, cmd(), auxPtr, auxElems, `${label}.f2`);
     }
 
     const sem = readSemanticJson(ex, ctrlPtr, ctrlElems, statePtr, stateElems, auxPtr, auxElems, uniPtr, uniElems, label);
@@ -326,11 +394,15 @@ function runReplayProof(ex, name) {
       const px = Math.sin(t * 0.35) * 0.4;
       const py = Math.cos(t * 0.27) * 0.3;
       const pdown = (t >= 4 && t <= 9) ? 1 : 0;
+      const keys = (desc.caps & CAP_KEYBOARD_INPUT)
+        ? ((t >= 2 && t <= 8 ? INPUT_KEY_RIGHT : 0) | (t >= 5 && t <= 12 ? INPUT_KEY_UP : 0) | (t === 7 ? INPUT_KEY_JUMP : 0) | (t >= 10 && t <= 14 ? INPUT_KEY_BOOST : 0))
+        : 0;
+      const pdownMask = (desc.caps & CAP_KEYBOARD_INPUT) ? (pdown | keys) : pdown;
       const light = t >= 15 ? 1 : 0;
       if (t === 6 || t === 18) {
         ex.cart_action(ctrlPtr, ctrlElems, statePtr, stateElems, unit, px, py, 2.3, 0.85, 0);
       }
-      const cc = ex.cart_plan_frame(ctrlPtr, ctrlElems, cmdPtr, cmdElems, statePtr, stateElems, auxPtr, auxElems, uniPtr, uniElems, unit, 0.016, 1.6, px, py, pdown, mode, p0, p1, light, 0) >>> 0;
+      const cc = ex.cart_plan_frame(ctrlPtr, ctrlElems, cmdPtr, cmdElems, statePtr, stateElems, auxPtr, auxElems, uniPtr, uniElems, unit, 0.016, 1.6, px, py, pdownMask, mode, p0, p1, light, 0) >>> 0;
       assert(cc >= 7, `${name} replay tick ${t} failed (${cc})`);
       const serial = new Uint32Array(ex.memory.buffer, cmdPtr, cmdElems)[5];
       ex.cart_retire_fence(ctrlPtr, ctrlElems, epoch, 1, serial);
@@ -345,7 +417,7 @@ function runReplayProof(ex, name) {
     for (let i = 0; i < passA.length; i++) {
       assert(passA[i] === passB[i], `${name} replay drift @tick ${i}: ${passA[i]} != ${passB[i]}`);
     }
-    console.log(`OK replay proof cart_${name}: 25/25 ticks bit-exact final=${passA[passA.length - 1]}`);
+    console.log(`OK replay proof ${name}: 25/25 ticks bit-exact final=${passA[passA.length - 1]}`);
   } finally {
     ex.blood_free(ctrlPtr, ctrlElems * 4);
     ex.blood_free(cmdPtr, cmdElems * 4);
@@ -356,6 +428,7 @@ function runReplayProof(ex, name) {
 }
 
 function verifyInputPacket32Codec() {
+  const allKeys = INPUT_KEY_UP | INPUT_KEY_DOWN | INPUT_KEY_LEFT | INPUT_KEY_RIGHT | INPUT_KEY_JUMP | INPUT_KEY_BOOST;
   const pktHigh = encodeInputPacket32({
     seq: 42,
     dt: 0.016,
@@ -365,6 +438,7 @@ function verifyInputPacket32Codec() {
     p1: 1.25,
     mode: 2,
     pdown: 1,
+    keys: allKeys,
     light: 1,
     unit: 65536,
     action: { px: -0.25, py: 0.5 },
@@ -376,10 +450,17 @@ function verifyInputPacket32Codec() {
   assert(decHigh.unit === 65536, `codec unit=65536 mismatch: ${decHigh.unit}`);
   assert(decHigh.mode === 2, `codec mode mismatch: ${decHigh.mode}`);
   assert(decHigh.pdown === 1, `codec pdown mismatch: ${decHigh.pdown}`);
+  assert(decHigh.keys === allKeys, `codec keys mismatch: ${decHigh.keys} != ${allKeys}`);
   assert(decHigh.light === 1, `codec light mismatch: ${decHigh.light}`);
   assert(decHigh.action !== null, 'codec action expected non-null');
   assert(Math.abs(decHigh.action.px - (-0.25)) < 1e-3, `codec action.px mismatch: ${decHigh.action.px}`);
   assert(Math.abs(decHigh.action.py - 0.5) < 1e-3, `codec action.py mismatch: ${decHigh.action.py}`);
+
+  for (const bit of [INPUT_KEY_UP, INPUT_KEY_DOWN, INPUT_KEY_LEFT, INPUT_KEY_RIGHT, INPUT_KEY_JUMP, INPUT_KEY_BOOST]) {
+    const p = encodeInputPacket32({ seq: 7, mode: 1, pdown: 0, keys: bit, light: 0, unit: 100 });
+    const d = decodeInputPacket32(p);
+    assert(d.pdown === 0 && d.keys === bit && d.mode === 1 && d.unit === 100, `codec single key bit ${bit} corrupted`);
+  }
 
   const pktIdle = encodeInputPacket32({
     seq: 65536,
@@ -390,6 +471,7 @@ function verifyInputPacket32Codec() {
     p1: 0.9,
     mode: 1,
     pdown: 0,
+    keys: 0,
     light: 0,
     unit: 256,
     action: null,
@@ -398,13 +480,13 @@ function verifyInputPacket32Codec() {
   const decIdle = decodeInputPacket32(new Uint8Array(pktIdle));
   assert(decIdle.seq === 0, `codec seq wrap mismatch: ${decIdle.seq}`);
   assert(decIdle.unit === 256, `codec idle unit mismatch: ${decIdle.unit}`);
-  assert(decIdle.mode === 1 && decIdle.pdown === 0 && decIdle.light === 0 && decIdle.action === null, 'codec idle flags mismatch');
+  assert(decIdle.mode === 1 && decIdle.pdown === 0 && decIdle.keys === 0 && decIdle.light === 0 && decIdle.action === null, 'codec idle flags mismatch');
 
   assertThrows(() => decodeInputPacket32(new ArrayBuffer(31)), 'decodeInputPacket32(31B)');
   const badMagic = new Uint8Array(pktIdle.slice(0));
   badMagic[0] = 0x00;
   assertThrows(() => decodeInputPacket32(badMagic.buffer), 'decodeInputPacket32(badMagic)');
-  console.log('OK lockstep codec: ArrayBuffer(32) strict, unit=65536, mode/pdown/light/action round-trip, bad len/magic rejected');
+  console.log('OK lockstep codec: ArrayBuffer(32) strict, unit=65536, mode/pdown/keys(6b)/light/action round-trip, bad len/magic rejected');
 }
 
 function allocPeerState(ex, unit) {
@@ -437,10 +519,13 @@ function stepPeer(ex, s, pkt, label) {
   if (pkt.action) {
     ex.cart_action(s.ctrlPtr, s.ctrlElems, s.statePtr, s.stateElems, pkt.unit, pkt.action.px, pkt.action.py, pkt.action.str, pkt.action.rad, 0);
   }
+  const pdownArg = (s.desc.caps & CAP_KEYBOARD_INPUT)
+    ? ((pkt.pdown ? 1 : 0) | (pkt.keys ?? 0))
+    : pkt.pdown;
   const cc = ex.cart_plan_frame(
     s.ctrlPtr, s.ctrlElems, s.cmdPtr, s.cmdElems,
     s.statePtr, s.stateElems, s.auxPtr, s.auxElems, s.uniPtr, s.uniElems,
-    pkt.unit, pkt.dt, 1.6, pkt.px, pkt.py, pkt.pdown, pkt.mode, pkt.p0, pkt.p1, pkt.light, 0,
+    pkt.unit, pkt.dt, 1.6, pkt.px, pkt.py, pdownArg, pkt.mode, pkt.p0, pkt.p1, pkt.light, 0,
   ) >>> 0;
   assert(cc >= 7, `${label} lockstep tick ${pkt.seq} failed (${cc})`);
   const serial = new Uint32Array(ex.memory.buffer, s.cmdPtr, s.cmdElems)[5];
@@ -468,13 +553,24 @@ function runLockstepDualInstanceParity(mod, path, name, extraExports) {
       const px = Math.sin(t * 0.29) * 0.45;
       const py = Math.cos(t * 0.23) * 0.35;
       const pdown = (t >= 5 && t <= 14) || (t >= 26 && t <= 31) ? 1 : 0;
+      const keys = (desc.caps & CAP_KEYBOARD_INPUT)
+        ? (
+          (t >= 2 && t <= 11 ? INPUT_KEY_RIGHT : 0)
+          | (t >= 6 && t <= 18 ? INPUT_KEY_UP : 0)
+          | (t >= 20 && t <= 27 ? INPUT_KEY_LEFT : 0)
+          | (t >= 28 && t <= 34 ? INPUT_KEY_DOWN : 0)
+          | (t === 9 || t === 25 ? INPUT_KEY_JUMP : 0)
+          | (t >= 12 && t <= 16 ? INPUT_KEY_BOOST : 0)
+        )
+        : 0;
       const light = t >= 20 ? 1 : 0;
       const action = (t === 8 || t === 24) ? { px, py } : null;
 
-      const wire = encodeInputPacket32({ seq: t, dt: 0.016, px, py, p0, p1, mode, pdown, light, unit, action });
+      const wire = encodeInputPacket32({ seq: t, dt: 0.016, px, py, p0, p1, mode, pdown, keys, light, unit, action });
       assert(wire instanceof ArrayBuffer && wire.byteLength === 32, `${name} tick ${t} packet != 32 B`);
       const pktA = decodeInputPacket32(wire);
       const pktB = decodeInputPacket32(wire.slice(0));
+      assert(pktA.keys === keys && pktB.keys === keys, `${name} tick ${t} lockstep keys mismatch`);
 
       const outA = stepPeer(peerA, sA, pktA, `${name}.peerA`);
       const outB = stepPeer(peerB, sB, pktB, `${name}.peerB`);
@@ -482,7 +578,8 @@ function runLockstepDualInstanceParity(mod, path, name, extraExports) {
       bytesEqual(outA.uniBytes, outB.uniBytes, `${name} lockstep uni @tick ${t}`);
       lastHash = outA.hash;
     }
-    console.log(`OK lockstep 32B dual-instance cart_${name}: 40/40 ticks bit-exact final=${lastHash}`);
+    const kbNote = (desc.caps & CAP_KEYBOARD_INPUT) ? ' (+keyboard bits)' : '';
+    console.log(`OK lockstep 32B dual-instance ${name}: 40/40 ticks bit-exact${kbNote} final=${lastHash}`);
   } finally {
     freePeerState(peerA, sA);
     freePeerState(peerB, sB);
@@ -501,30 +598,29 @@ function runTimeTravelRewindTest(ex, name) {
     const px = Math.sin(t * 0.37) * 0.42;
     const py = Math.cos(t * 0.31) * 0.28;
     const pdown = (t >= 3 && t <= 16) ? 1 : 0;
+    const keys = (desc.caps & CAP_KEYBOARD_INPUT)
+      ? ((t >= 12 && t <= 19 ? INPUT_KEY_RIGHT | INPUT_KEY_BOOST : 0) | (t === 15 ? INPUT_KEY_JUMP : 0))
+      : 0;
     const light = t >= 14 ? 1 : 0;
     const action = (t === 6 || t === 12 || t === 20) ? { px, py, str: 2.3, rad: 0.85 } : null;
-    return { seq: t, dt: 0.016, px, py, p0, p1, mode, pdown, light, unit, action };
+    return { seq: t, dt: 0.016, px, py, p0, p1, mode, pdown, keys, light, unit, action };
   };
 
   try {
-    // 1. Run ticks 0..11 normally.
     for (let t = 0; t <= 11; t++) {
       stepPeer(ex, s, makeTickInput(t), `${name}.tt.pre`);
     }
 
-    // 2. Snapshot { ctrl, state, uniforms } right before tick 12.
     const snapCtrl = new Uint8Array(ex.memory.buffer, s.ctrlPtr, s.ctrlElems * 4).slice();
     const snapState = new Uint8Array(ex.memory.buffer, s.statePtr, s.stateElems * 4).slice();
     const snapUni = new Uint8Array(ex.memory.buffer, s.uniPtr, s.uniElems * 4).slice();
 
-    // 3. Run ticks 12..24 -> pass A.
     const hashesA = [];
     for (let t = 12; t <= 24; t++) {
       hashesA.push(stepPeer(ex, s, makeTickInput(t), `${name}.tt.passA`).hash);
     }
     const finalHashA = hashesA[hashesA.length - 1];
 
-    // 4. Restore pre-tick-12 snapshot and assert byte-for-byte restoration.
     new Uint8Array(ex.memory.buffer, s.ctrlPtr, s.ctrlElems * 4).set(snapCtrl);
     new Uint8Array(ex.memory.buffer, s.statePtr, s.stateElems * 4).set(snapState);
     new Uint8Array(ex.memory.buffer, s.uniPtr, s.uniElems * 4).set(snapUni);
@@ -532,7 +628,6 @@ function runTimeTravelRewindTest(ex, name) {
     bytesEqual(new Uint8Array(ex.memory.buffer, s.statePtr, s.stateElems * 4), snapState, `${name} tt restore state`);
     bytesEqual(new Uint8Array(ex.memory.buffer, s.uniPtr, s.uniElems * 4), snapUni, `${name} tt restore uni`);
 
-    // 5. Replay ticks 12..24 -> pass B.
     const hashesB = [];
     for (let t = 12; t <= 24; t++) {
       hashesB.push(stepPeer(ex, s, makeTickInput(t), `${name}.tt.passB`).hash);
@@ -544,19 +639,23 @@ function runTimeTravelRewindTest(ex, name) {
       assert(hashesA[i] === hashesB[i], `${name} tt rewind drift @tick ${12 + i}: ${hashesA[i]} != ${hashesB[i]}`);
     }
     assert(finalHashB === finalHashA, `${name} tt finalHash mismatch: ${finalHashB} != ${finalHashA}`);
-    console.log(`OK time-travel rewind cart_${name}: 13/13 ticks (12..24) bit-exact final=${finalHashB}`);
+    console.log(`OK time-travel rewind ${name}: 13/13 ticks (12..24) bit-exact final=${finalHashB}`);
   } finally {
     freePeerState(ex, s);
   }
 }
 
 function verifyShaderForge(ex) {
+  const { desc, meta } = readMetaAndDesc(ex);
+  assert((desc.caps & CAP_CUSTOM_COMPUTE) !== 0, 'shader_forge missing CAP_CUSTOM_COMPUTE');
+
   const wgsl = readShaderTwoCall(ex, 'cart_shader_wgsl', PIPE_RENDER_CUSTOM_FS, 'shader_forge');
   const wgslBytes = Buffer.byteLength(wgsl, 'utf8');
-  assert(wgslBytes === 4089, `shader_forge WGSL byte length ${wgslBytes} != 4089`);
-  for (const tok of ['@vertex', '@fragment', 'vs_main', 'fs_main', 'FrameUniforms']) {
+  assert(wgslBytes === 4517, `shader_forge WGSL byte length ${wgslBytes} != 4517`);
+  for (const tok of ['@vertex', '@fragment', 'vs_main', 'fs_main', 'FrameUniforms', '@binding(2)', 'computeField']) {
     assert(wgsl.includes(tok), `shader_forge WGSL missing token "${tok}"`);
   }
+
   const glsl = readShaderTwoCall(ex, 'cart_shader_glsl', PIPE_RENDER_CUSTOM_FS, 'shader_forge');
   const glslBytes = Buffer.byteLength(glsl, 'utf8');
   assert(glslBytes === 3764, `shader_forge GLSL byte length ${glslBytes} != 3764`);
@@ -564,7 +663,166 @@ function verifyShaderForge(ex) {
   for (const tok of ['uMeta[6]', 'uScene[16]', 'outColor']) {
     assert(glsl.includes(tok), `shader_forge GLSL missing token "${tok}"`);
   }
-  console.log(`OK shader_forge shaders: wgsl=${wgslBytes}B glsl=${glslBytes}B (#version 300 es @byte 0)`);
+
+  const computeWgsl = readShaderTwoCall(ex, 'cart_compute_wgsl', PIPE_CUSTOM_COMPUTE, 'shader_forge');
+  const computeBytes = Buffer.byteLength(computeWgsl, 'utf8');
+  assert(computeBytes === 1387, `shader_forge compute WGSL byte length ${computeBytes} != 1387`);
+  for (const tok of ['@compute', 'cs_main', 'fieldSrc', 'fieldDst']) {
+    assert(computeWgsl.includes(tok), `shader_forge compute WGSL missing token "${tok}"`);
+  }
+
+  // Verify gpu_compute=1 emits CMD_DISPATCH_COMPUTE(101, 8, 8, 1, ping_pong, ring_off, 0) with compute_passes===1.
+  const ctrlElems = ex.cart_ctrl_len() >>> 0;
+  const cmdElems = ex.cart_cmd_capacity() >>> 0;
+  const ctrlPtr = ex.blood_alloc(ctrlElems * 4, 16) >>> 0;
+  const cmdPtr = ex.blood_alloc(cmdElems * 4, 16) >>> 0;
+  const statePtr = ex.blood_alloc(desc.stateFloatsGpu * 4, 16) >>> 0;
+  const auxPtr = ex.blood_alloc(desc.auxFloatsGpu * 4, 16) >>> 0;
+  const uniPtr = ex.blood_alloc(desc.uniformFloats * 4, 16) >>> 0;
+  try {
+    ex.cart_init(ctrlPtr, ctrlElems, statePtr, desc.stateFloatsGpu, auxPtr, desc.auxFloatsGpu, uniPtr, desc.uniformFloats, desc.defaultGpuUnits, 2026, 1);
+    const epoch = new Uint32Array(ex.memory.buffer, ctrlPtr, ctrlElems)[1];
+    const pingPongs = [];
+    for (let f = 0; f < 3; f++) {
+      const cc = ex.cart_plan_frame(ctrlPtr, ctrlElems, cmdPtr, cmdElems, statePtr, desc.stateFloatsGpu, auxPtr, desc.auxFloatsGpu, uniPtr, desc.uniformFloats, desc.defaultGpuUnits, 0.016, 1.6, 0, 0, 0, 0, meta.p0.def, meta.p1.def, 0, 1) >>> 0;
+      assert(cc >= 8, `shader_forge gpu frame ${f} failed (${cc})`);
+      const cmd = new Uint32Array(ex.memory.buffer, cmdPtr, cmdElems);
+      assert(cmd[7] === 1, `shader_forge gpu frame ${f} expected compute_passes=1, got ${cmd[7]}`);
+      const dc = findCmd(cmd, CMD_DISPATCH_COMPUTE);
+      assert(dc >= 0, `shader_forge gpu frame ${f} missing CMD_DISPATCH_COMPUTE`);
+      assert(cmd[dc + 1] === PIPE_CUSTOM_COMPUTE, `shader_forge gpu frame ${f} pipe mismatch ${cmd[dc + 1]}`);
+      assert(cmd[dc + 2] === 8 && cmd[dc + 3] === 8 && cmd[dc + 4] === 1, `shader_forge gpu frame ${f} wg mismatch`);
+      assert(cmd[dc + 6] === cmd[4] * RING_SLOT_ALIGN, `shader_forge gpu frame ${f} ring_off mismatch`);
+      pingPongs.push(cmd[dc + 5] & 1);
+      ex.cart_retire_fence(ctrlPtr, ctrlElems, epoch, 1, cmd[5]);
+    }
+    assert(pingPongs[0] === 0 && pingPongs[1] === 1 && pingPongs[2] === 0, `shader_forge ping-pong sequence invalid: ${pingPongs.join(',')}`);
+  } finally {
+    ex.blood_free(ctrlPtr, ctrlElems * 4);
+    ex.blood_free(cmdPtr, cmdElems * 4);
+    ex.blood_free(statePtr, desc.stateFloatsGpu * 4);
+    ex.blood_free(auxPtr, desc.auxFloatsGpu * 4);
+    ex.blood_free(uniPtr, desc.uniformFloats * 4);
+  }
+
+  console.log(`OK shader_forge shaders+compute: wgsl=${wgslBytes}B (@binding(2)+computeField) glsl=${glslBytes}B (#version 300 es) compute=${computeBytes}B (DISPATCH 101 8x8x1, passes=1, pp=0,1,0)`);
+}
+
+function verifyHelloCartShaders(ex) {
+  const wgsl = readShaderTwoCall(ex, 'cart_shader_wgsl', PIPE_RENDER_CUSTOM_FS, 'hello_cart');
+  const wgslBytes = Buffer.byteLength(wgsl, 'utf8');
+  for (const tok of ['@vertex', '@fragment', 'vs_main', 'fs_main', 'FrameUniforms']) {
+    assert(wgsl.includes(tok), `hello_cart WGSL missing "${tok}"`);
+  }
+  assert(!wgsl.includes('@binding(2)'), 'hello_cart WGSL should not require @binding(2)');
+  const glsl = readShaderTwoCall(ex, 'cart_shader_glsl', PIPE_RENDER_CUSTOM_FS, 'hello_cart');
+  const glslBytes = Buffer.byteLength(glsl, 'utf8');
+  assert(glsl.startsWith('#version 300 es'), 'hello_cart GLSL must start with "#version 300 es" at byte 0');
+  console.log(`OK hello_cart shaders: wgsl=${wgslBytes}B glsl=${glslBytes}B (#version 300 es @byte 0)`);
+}
+
+function verifyMarbleArena(ex) {
+  const { desc, meta } = readMetaAndDesc(ex);
+  assert(desc.kind === 6, `marble_arena expected kind=6, got ${desc.kind}`);
+  assert((desc.caps & (CAP_INDEXED_MESH | CAP_AUDIO_BUS | CAP_KEYBOARD_INPUT)) === (CAP_INDEXED_MESH | CAP_AUDIO_BUS | CAP_KEYBOARD_INPUT), 'marble_arena missing v4 game caps');
+
+  const ctrlElems = ex.cart_ctrl_len() >>> 0;
+  const cmdElems = ex.cart_cmd_capacity() >>> 0;
+  const unit = desc.defaultCpuUnits;
+  const stateElems = desc.stateFloatsCpu;
+  const auxElems = desc.auxFloatsCpu;
+  const uniElems = desc.uniformFloats;
+
+  const ctrlPtr = ex.blood_alloc(ctrlElems * 4, 16) >>> 0;
+  const cmdPtr = ex.blood_alloc(cmdElems * 4, 16) >>> 0;
+  const statePtr = ex.blood_alloc(stateElems * 4, 16) >>> 0;
+  const auxPtr = ex.blood_alloc(auxElems * 4, 16) >>> 0;
+  const uniPtr = ex.blood_alloc(uniElems * 4, 16) >>> 0;
+
+  const runTicks = (mode, keyMask, ticks = 14) => {
+    new Uint32Array(ex.memory.buffer, ctrlPtr, ctrlElems).fill(0);
+    ex.cart_init(ctrlPtr, ctrlElems, statePtr, stateElems, auxPtr, auxElems, uniPtr, uniElems, unit, 2026, 0);
+    const epoch = new Uint32Array(ex.memory.buffer, ctrlPtr, ctrlElems)[1];
+    let mesh = null;
+    for (let t = 0; t < ticks; t++) {
+      const cc = ex.cart_plan_frame(ctrlPtr, ctrlElems, cmdPtr, cmdElems, statePtr, stateElems, auxPtr, auxElems, uniPtr, uniElems, unit, 0.016, 1.6, 0, 0, keyMask, mode, meta.p0.def, meta.p1.def, 0, 0) >>> 0;
+      assert(cc >= 7, `marble_arena mode=${mode} key=${keyMask} t=${t} failed (${cc})`);
+      const cmd = new Uint32Array(ex.memory.buffer, cmdPtr, cmdElems);
+      mesh = assertValidIndexedMeshCmd(ex, cmd, auxPtr, auxElems, `marble_arena.m${mode}.t${t}`);
+      ex.cart_retire_fence(ctrlPtr, ctrlElems, epoch, 1, cmd[5]);
+    }
+    const st = new Float32Array(ex.memory.buffer, statePtr, stateElems);
+    const auxF = new Float32Array(ex.memory.buffer, auxPtr, auxElems);
+    const hash = formatHash64(ex, uniPtr, uniElems);
+    return { x: st[0], y: st[1], z: st[2], vy: st[4], hash, mesh, auxCopy: auxF.slice() };
+  };
+
+  try {
+    // 1. All 3 modes emit valid indexed meshes + binary .STL export check.
+    const modeSummaries = [];
+    for (let mode = 0; mode < 3; mode++) {
+      const r = runTicks(mode, 0, 4);
+      const stlBuf = buildBinaryStlFromAux(r.auxCopy, r.mesh.vertCount, r.mesh.idxCount);
+      assert(stlBuf instanceof ArrayBuffer, `marble_arena mode=${mode} STL must be ArrayBuffer`);
+      const expectedBytes = 84 + 50 * r.mesh.triCount;
+      assert(stlBuf.byteLength === expectedBytes, `marble_arena mode=${mode} STL byteLength=${stlBuf.byteLength} != ${expectedBytes}`);
+      const hdr = new TextDecoder().decode(new Uint8Array(stlBuf, 0, 80)).replace(/\0+$/, '');
+      assert(hdr.startsWith('Blood Gateway v5 STL export'), `marble_arena mode=${mode} bad STL header: "${hdr}"`);
+      const dv = new DataView(stlBuf);
+      assert(dv.getUint32(80, true) === r.mesh.triCount, `marble_arena mode=${mode} STL triCount mismatch`);
+      for (let t = 0; t < Math.min(r.mesh.triCount, 32); t++) {
+        const off = 84 + t * 50;
+        for (let k = 0; k < 12; k++) {
+          assert(Number.isFinite(dv.getFloat32(off + k * 4, true)), `marble_arena mode=${mode} non-finite STL float`);
+        }
+      }
+      modeSummaries.push(`M${mode}:${r.mesh.vertCount}v/${r.mesh.triCount}t/${stlBuf.byteLength}B`);
+    }
+
+    // 2. Settle marble onto floor, then verify keyboard steering mutates position & deterministic hash.
+    const runSettled = (keyMask, activeTicks = 14) => {
+      new Uint32Array(ex.memory.buffer, ctrlPtr, ctrlElems).fill(0);
+      ex.cart_init(ctrlPtr, ctrlElems, statePtr, stateElems, auxPtr, auxElems, uniPtr, uniElems, unit, 2026, 0);
+      const epoch = new Uint32Array(ex.memory.buffer, ctrlPtr, ctrlElems)[1];
+      for (let t = 0; t < 40; t++) {
+        const cc = ex.cart_plan_frame(ctrlPtr, ctrlElems, cmdPtr, cmdElems, statePtr, stateElems, auxPtr, auxElems, uniPtr, uniElems, unit, 0.016, 1.6, 0, 0, 0, 0, meta.p0.def, meta.p1.def, 0, 0) >>> 0;
+        assert(cc >= 7, `marble_arena settle t=${t} failed (${cc})`);
+        const cmd = new Uint32Array(ex.memory.buffer, cmdPtr, cmdElems);
+        ex.cart_retire_fence(ctrlPtr, ctrlElems, epoch, 1, cmd[5]);
+      }
+      const grounded = new Float32Array(ex.memory.buffer, statePtr, stateElems)[6];
+      assert(grounded > 0.5, `marble_arena expected grounded=1 after settle, got ${grounded}`);
+      for (let t = 0; t < activeTicks; t++) {
+        const cc = ex.cart_plan_frame(ctrlPtr, ctrlElems, cmdPtr, cmdElems, statePtr, stateElems, auxPtr, auxElems, uniPtr, uniElems, unit, 0.016, 1.6, 0, 0, keyMask, 0, meta.p0.def, meta.p1.def, 0, 0) >>> 0;
+        assert(cc >= 7, `marble_arena active key=${keyMask} t=${t} failed (${cc})`);
+        const cmd = new Uint32Array(ex.memory.buffer, cmdPtr, cmdElems);
+        assertValidIndexedMeshCmd(ex, cmd, auxPtr, auxElems, `marble_arena.steer.t${t}`);
+        ex.cart_retire_fence(ctrlPtr, ctrlElems, epoch, 1, cmd[5]);
+      }
+      const st = new Float32Array(ex.memory.buffer, statePtr, stateElems);
+      return { x: st[0], y: st[1], z: st[2], vy: st[4], hash: formatHash64(ex, uniPtr, uniElems) };
+    };
+
+    const base = runSettled(0, 14);
+    const right = runSettled(INPUT_KEY_RIGHT, 14);
+    const up = runSettled(INPUT_KEY_UP, 14);
+    const jump = runSettled(INPUT_KEY_JUMP, 8);
+    const jumpBase = runSettled(0, 8);
+    const rightBoost = runSettled(INPUT_KEY_RIGHT | INPUT_KEY_BOOST, 14);
+
+    assert(right.x > base.x + 0.05 && right.hash !== base.hash, `marble_arena INPUT_KEY_RIGHT ineffective: ${base.x} -> ${right.x}`);
+    assert(up.z < base.z - 0.05 && up.hash !== base.hash, `marble_arena INPUT_KEY_UP ineffective: ${base.z} -> ${up.z}`);
+    assert(jump.y > jumpBase.y + 0.05 && jump.hash !== jumpBase.hash, `marble_arena INPUT_KEY_JUMP ineffective: ${jumpBase.y} -> ${jump.y}`);
+    assert(rightBoost.x > right.x + 0.02 && rightBoost.hash !== right.hash, `marble_arena INPUT_KEY_BOOST ineffective: ${right.x} -> ${rightBoost.x}`);
+
+    console.log(`OK marble_arena: ${modeSummaries.join(' ')} keys(+X/-Z/+Y/boost) STL valid`);
+  } finally {
+    ex.blood_free(ctrlPtr, ctrlElems * 4);
+    ex.blood_free(cmdPtr, cmdElems * 4);
+    ex.blood_free(statePtr, stateElems * 4);
+    ex.blood_free(auxPtr, auxElems * 4);
+    ex.blood_free(uniPtr, uniElems * 4);
+  }
 }
 
 function verifyCadKinematics(ex) {
@@ -612,7 +870,6 @@ function verifyCadKinematics(ex) {
   try {
     ex.cart_init(ctrlPtr, ctrlElems, statePtr, stateElems, auxPtr, auxElems, uniPtr, uniElems, unit, 2026, 0);
 
-    // 1. Built-in parity: Mode 0 29/101 s=36, Mode 1 2/101 s=0, Mode 2 11/101 s=69
     const expectedModes = [
       { mode: 0, conflicts: 29, first: 36 },
       { mode: 1, conflicts: 2, first: 0 },
@@ -628,7 +885,6 @@ function verifyCadKinematics(ex) {
     }
     console.log('OK cad_kinematics built-in parity: M0=29/101(s=36) M1=2/101(s=0) M2=11/101(s=69) + 101-bit masks');
 
-    // 2. Dynamic CAD_TEMPLATES.slide_hinge
     const shLen = loadTemplate(CAD_TEMPLATES.slide_hinge, 'slide_hinge');
     for (let s = 0; s <= 100; s += 25) {
       const r = stepAndRetire(0, s / 100, 0);
@@ -640,7 +896,6 @@ function verifyCadKinematics(ex) {
     }
     console.log(`OK cad_kinematics slide_hinge (${shLen} f32): 101-sample sweep NaN-free, custom_assembly=true`);
 
-    // 3. Dynamic CAD_TEMPLATES.four_bar_lift
     const fbLen = loadTemplate(CAD_TEMPLATES.four_bar_lift, 'four_bar_lift');
     const fbInit = stepAndRetire(0, 0.0, 0);
     assert(fbInit.sem.custom_assembly === true, 'four_bar_lift semantic custom_assembly expected true');
@@ -657,7 +912,6 @@ function verifyCadKinematics(ex) {
     assert(sawContact || maxCerr > 0, 'four_bar_lift expected SAT clash and/or constraint telemetry');
     console.log(`OK cad_kinematics four_bar_lift (${fbLen} f32): conflicts=${fbInit.pop.count}/101 first=${fbInit.pop.first} aux[192]=${rFirst.auxF[CAD_CONTACT_ACTIVE]} max_cerr=${maxCerr.toFixed(2)}mm`);
 
-    // 4. Revert with empty/invalid descriptor restores built-in modes
     assert((ex.cart_load_assembly(statePtr, stateElems, 0, 0) >>> 0) === 0, 'cad revert expected return 0');
     const reverted = stepAndRetire(0, 0.45, 0);
     assert(reverted.sem.custom_assembly === false, 'cad revert expected custom_assembly=false');
@@ -793,58 +1047,63 @@ const carts = [
   { name: 'sdf_raymarch', raw: 'dist/raw/cart_sdf_raymarch.wasm', shaken: 'dist/cart_sdf_raymarch.wasm', extraExports: [] },
   { name: 'wave_mesh', raw: 'dist/raw/cart_wave_mesh.wasm', shaken: 'dist/cart_wave_mesh.wasm', extraExports: [] },
   { name: 'cad_kinematics', raw: 'dist/raw/cart_cad_kinematics.wasm', shaken: 'dist/cart_cad_kinematics.wasm', extraExports: ['cart_load_assembly'] },
-  { name: 'shader_forge', raw: 'dist/raw/cart_shader_forge.wasm', shaken: 'dist/cart_shader_forge.wasm', extraExports: ['cart_shader_wgsl', 'cart_shader_glsl'] },
+  { name: 'shader_forge', raw: 'dist/raw/cart_shader_forge.wasm', shaken: 'dist/cart_shader_forge.wasm', extraExports: ['cart_shader_wgsl', 'cart_shader_glsl', 'cart_compute_wgsl'] },
+  { name: 'marble_arena', raw: 'dist/raw/cart_marble_arena.wasm', shaken: 'dist/cart_marble_arena.wasm', extraExports: [] },
+  { name: 'hello_cart', raw: null, shaken: 'examples/hello_cart/hello_cart.wasm', extraExports: ['cart_shader_wgsl', 'cart_shader_glsl'], isExample: true },
 ];
 
 verifyInputPacket32Codec();
 
 for (const c of carts) {
-  const hasRaw = existsSync(c.raw);
+  const displayName = c.isExample ? `examples/${c.name}` : `cart_${c.name}`;
+  const hasRaw = Boolean(c.raw) && existsSync(c.raw);
   const sh = loadCart(c.shaken, true, c.extraExports);
-  const sGpu = runScenario(sh.ex, true, `${c.name}.shaken.gpu`);
-  const sCpu = runScenario(sh.ex, false, `${c.name}.shaken.cpu`);
-  const sCpu2 = runScenario(sh.ex, false, `${c.name}.shaken.cpu2`);
-  assert(sCpu.hash === sCpu2.hash, `${c.name} shaken cpu determinism`);
-  bytesEqual(sCpu.snapUni, sCpu2.snapUni, `${c.name} shaken cpu uni`);
-  bytesEqual(sCpu.snapCmd, sCpu2.snapCmd, `${c.name} shaken cpu cmd`);
+  const sGpu = runScenario(sh.ex, true, `${displayName}.shaken.gpu`);
+  const sCpu = runScenario(sh.ex, false, `${displayName}.shaken.cpu`);
+  const sCpu2 = runScenario(sh.ex, false, `${displayName}.shaken.cpu2`);
+  assert(sCpu.hash === sCpu2.hash, `${displayName} shaken cpu determinism`);
+  bytesEqual(sCpu.snapUni, sCpu2.snapUni, `${displayName} shaken cpu uni`);
+  bytesEqual(sCpu.snapCmd, sCpu2.snapCmd, `${displayName} shaken cpu cmd`);
 
   if (hasRaw) {
     const raw = loadCart(c.raw, false, c.extraExports);
-    const rGpu = runScenario(raw.ex, true, `${c.name}.raw.gpu`);
-    bytesEqual(sGpu.snapCmd, rGpu.snapCmd, `${c.name} gpu cmd`);
-    bytesEqual(sGpu.snapUni, rGpu.snapUni, `${c.name} gpu uni`);
-    bytesEqual(sGpu.snapCtrl, rGpu.snapCtrl, `${c.name} gpu ctrl`);
+    const rGpu = runScenario(raw.ex, true, `${displayName}.raw.gpu`);
+    bytesEqual(sGpu.snapCmd, rGpu.snapCmd, `${displayName} gpu cmd`);
+    bytesEqual(sGpu.snapUni, rGpu.snapUni, `${displayName} gpu uni`);
+    bytesEqual(sGpu.snapCtrl, rGpu.snapCtrl, `${displayName} gpu ctrl`);
 
-    const rCpu = runScenario(raw.ex, false, `${c.name}.raw.cpu`);
-    assert(sCpu.hash === rCpu.hash, `${c.name} raw vs shaken cpu hash mismatch`);
-    bytesEqual(sCpu.snapUni, rCpu.snapUni, `${c.name} cpu uni`);
-    bytesEqual(sCpu.snapCmd, rCpu.snapCmd, `${c.name} cpu cmd`);
-    console.log(`OK cart_${c.name}: id=${sGpu.desc.cartId} kind=${sGpu.desc.kind} raw=${raw.raw}B->${sh.raw}B gz=${sh.gz}B br11=${sh.br}B cpu_hash=${sCpu.hash}`);
+    const rCpu = runScenario(raw.ex, false, `${displayName}.raw.cpu`);
+    assert(sCpu.hash === rCpu.hash, `${displayName} raw vs shaken cpu hash mismatch`);
+    bytesEqual(sCpu.snapUni, rCpu.snapUni, `${displayName} cpu uni`);
+    bytesEqual(sCpu.snapCmd, rCpu.snapCmd, `${displayName} cpu cmd`);
+    console.log(`OK ${displayName}: id=${sGpu.desc.cartId} kind=${sGpu.desc.kind} raw=${raw.raw}B->${sh.raw}B gz=${sh.gz}B br11=${sh.br}B cpu_hash=${sCpu.hash}`);
   } else {
-    console.log(`INFO raw skipped (not checked in): ${c.raw}`);
-    console.log(`OK cart_${c.name}: id=${sGpu.desc.cartId} kind=${sGpu.desc.kind} shaken=${sh.raw}B gz=${sh.gz}B br11=${sh.br}B cpu_hash=${sCpu.hash}`);
+    if (c.raw) console.log(`INFO raw skipped (not checked in): ${c.raw}`);
+    console.log(`OK ${displayName}: id=${sGpu.desc.cartId} kind=${sGpu.desc.kind} shaken=${sh.raw}B gz=${sh.gz}B br11=${sh.br}B cpu_hash=${sCpu.hash}`);
   }
 
-  runReplayProof(sh.ex, c.name);
-  runLockstepDualInstanceParity(sh.mod, c.shaken, c.name, c.extraExports);
-  runTimeTravelRewindTest(sh.ex, c.name);
+  runReplayProof(sh.ex, displayName);
+  runLockstepDualInstanceParity(sh.mod, c.shaken, displayName, c.extraExports);
+  runTimeTravelRewindTest(sh.ex, displayName);
 
   if (c.specGpu) {
     const sp = loadCart(c.specGpu, true, c.extraExports);
-    const spGpu = runScenario(sp.ex, true, `${c.name}.spec.gpu`);
-    bytesEqual(spGpu.snapCmd, sGpu.snapCmd, `${c.name}_gpu cmd`);
-    bytesEqual(spGpu.snapUni, sGpu.snapUni, `${c.name}_gpu uni`);
-    bytesEqual(spGpu.snapCtrl, sGpu.snapCtrl, `${c.name}_gpu ctrl`);
-    console.log(`OK cart_${c.name}_gpu (specialized): raw=${sp.raw}B gz=${sp.gz}B br11=${sp.br}B bit-exact GPU parity`);
+    const spGpu = runScenario(sp.ex, true, `${displayName}.spec.gpu`);
+    bytesEqual(spGpu.snapCmd, sGpu.snapCmd, `${displayName}_gpu cmd`);
+    bytesEqual(spGpu.snapUni, sGpu.snapUni, `${displayName}_gpu uni`);
+    bytesEqual(spGpu.snapCtrl, sGpu.snapCtrl, `${displayName}_gpu ctrl`);
+    console.log(`OK ${displayName}_gpu (specialized): raw=${sp.raw}B gz=${sp.gz}B br11=${sp.br}B bit-exact GPU parity`);
   }
 
   if (c.name === 'shader_forge') verifyShaderForge(sh.ex);
   if (c.name === 'cad_kinematics') verifyCadKinematics(sh.ex);
+  if (c.name === 'marble_arena') verifyMarbleArena(sh.ex);
+  if (c.name === 'hello_cart') verifyHelloCartShaders(sh.ex);
 }
 
 verifyFusedPatchbay('dist/cart_patchbay_fused.wasm');
 
-const seq = ['particles', 'sdf_raymarch', 'wave_mesh', 'cad_kinematics', 'shader_forge', 'particles'];
+const seq = ['particles', 'sdf_raymarch', 'wave_mesh', 'cad_kinematics', 'shader_forge', 'marble_arena', 'particles'];
 let swaps = 0;
 for (const name of seq) {
   const m = loadCart(`dist/cart_${name}.wasm`, true);

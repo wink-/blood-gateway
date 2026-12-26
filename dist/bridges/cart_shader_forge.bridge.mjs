@@ -116,6 +116,7 @@ export function wrapInstance(instance) {
     blood_free: exports["blood_free"],
     cart_action: exports["cart_action"],
     cart_cmd_capacity: exports["cart_cmd_capacity"],
+    cart_compute_wgsl: exports["cart_compute_wgsl"],
     cart_ctrl_len: exports["cart_ctrl_len"],
     cart_desc: exports["cart_desc"],
     cart_device_lost: exports["cart_device_lost"],

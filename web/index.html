@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <link rel="icon" href="data:," />
-  <title>Blood wasm32 + WebGPU Gateway v4 — Live Shaders, Time-Travel &amp; Lockstep</title>
+  <title>Blood wasm32 + WebGPU Gateway v5 — Marble Arena, Custom Compute &amp; Live Rooms</title>
   <style>
     :root {
       --background: #09090b;
@@ -48,6 +48,7 @@
       padding: 8px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--card);
       font-size: 12px;
     }
+    .bar-stack { display: flex; flex-direction: column; gap: 8px; }
     .stage {
       position: relative; width: 100%; height: 430px; border-radius: 10px;
       overflow: hidden; border: 1px solid var(--border); background: var(--card);
@@ -76,6 +77,11 @@
     }
     .drawer-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
     .split { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 10px; }
+    .split-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; }
+    .room-box {
+      display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: 8px;
+      border: 1px solid var(--border); background: var(--mono-bg);
+    }
     pre.code-box {
       margin: 0; padding: 10px; border-radius: 8px; border: 1px solid var(--border);
       background: var(--mono-bg); color: var(--foreground);
@@ -100,6 +106,13 @@
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 1.4;
       resize: vertical;
     }
+    input.text-in {
+      font: inherit; font-family: ui-monospace, monospace; font-size: 11px;
+      padding: 5px 8px; border-radius: 6px; border: 1px solid var(--border);
+      background: var(--background); color: var(--foreground); min-width: 0;
+    }
+    #gw-room-url { flex: 1 1 220px; }
+    #gw-room-code { width: 106px; text-transform: uppercase; }
     .timeline-wrap {
       display: flex; flex-direction: column; gap: 4px;
       padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border); background: var(--card);
@@ -146,8 +159,8 @@
   <div class="shell">
     <div class="header">
       <div>
-        <div class="title">Blood wasm32 + WebGPU Gateway v4</div>
-        <div id="gw-tagline" class="sub">ABI v2/v3 cartridges · Live WGSL/GLSL Editor · Time-Travel Scrubber · 32B Lockstep Mirror · Patchbay</div>
+        <div class="title">Blood wasm32 + WebGPU Gateway v5</div>
+        <div id="gw-tagline" class="sub">ABI v2/v3/v4 cartridges · Marble Arena 3D · Custom Compute · Time-Travel · Cloudflare DO Live Rooms</div>
       </div>
       <div class="group">
         <span id="gw-active-cart" class="badge">Loading…</span>
@@ -164,11 +177,12 @@
         <button type="button" data-cart="wave_mesh" aria-pressed="false">Wave PDE Terrain</button>
         <button type="button" data-cart="cad_kinematics" aria-pressed="false">CAD Motion Lab</button>
         <button type="button" data-cart="shader_forge" aria-pressed="false">Shader Forge</button>
+        <button type="button" data-cart="marble_arena" aria-pressed="false">Marble Arena</button>
       </div>
       <div class="group">
         <button type="button" id="gw-patchbay-toggle" aria-pressed="false">Patchbay: CAD → Sparks</button>
         <span id="gw-patchbay-mode" class="badge">Off</span>
-        <button type="button" id="gw-audio-toggle" aria-pressed="false">Clank Audio: Off</button>
+        <button type="button" id="gw-audio-toggle" aria-pressed="false">Audio: Off</button>
         <button type="button" id="gw-ls-toggle" aria-pressed="false" aria-expanded="false">Lockstep Peer: Off</button>
       </div>
     </div>
@@ -180,7 +194,7 @@
         <span id="gw-replay-status" class="badge">Idle</span>
       </div>
       <div class="group">
-        <button type="button" id="gw-share-url">Share #gw4 URL</button>
+        <button type="button" id="gw-share-url">Share #gw5 URL</button>
         <span id="gw-share-status" class="badge">Ready</span>
         <label class="file-btn">
           Load Custom .wasm
@@ -191,6 +205,16 @@
 
     <div id="gw-error" role="alert" class="hidden"></div>
 
+    <div id="gw-arena-bar" class="hud-grid hidden" aria-live="polite">
+      <div><div class="stat-label">Arena Score</div><div id="gw-arena-score" class="stat-val">0</div></div>
+      <div><div class="stat-label">Orbs</div><div id="gw-arena-orbs" class="stat-val">0 / 0</div></div>
+      <div><div class="stat-label">Combo</div><div id="gw-arena-combo" class="stat-val">0x</div></div>
+      <div><div class="stat-label">Indexed Mesh</div><div id="gw-arena-mesh" class="stat-val">0 v / 0 t</div></div>
+      <div style="display:flex;align-items:center;justify-content:flex-end">
+        <button type="button" id="gw-export-stl">Export .STL</button>
+      </div>
+    </div>
+
     <div id="gw-patchbay-bar" class="hud-grid hidden" aria-live="polite">
       <div><div class="stat-label">Patch Bus Status</div><div id="gw-patch-status" class="stat-val">Off</div></div>
       <div><div class="stat-label">Contact (Y-up)</div><div id="gw-patch-contact" class="stat-val">—</div></div>
@@ -198,7 +222,7 @@
       <div><div class="stat-label">Constraint Err</div><div id="gw-patch-cerr" class="stat-val">—</div></div>
     </div>
 
-    <div id="gw-cad-bar" class="hidden" style="display:flex;flex-direction:column;gap:8px">
+    <div id="gw-cad-bar" class="bar-stack hidden">
       <div class="hud-grid" aria-live="polite">
         <div><div class="stat-label">Progress (int)</div><div id="gw-cad-prog" class="stat-val">—</div></div>
         <div><div class="stat-label">Angle</div><div id="gw-cad-angle" class="stat-val">—</div></div>
@@ -237,7 +261,7 @@
     </div>
 
     <div class="stage">
-      <canvas id="gw-canvas" aria-label="Interactive Blood Gateway v4 canvas. Click or drag to interact."></canvas>
+      <canvas id="gw-canvas" aria-label="Interactive Blood Gateway v5 canvas. Drag or use WASD/Arrows, Space to jump, Shift to boost."></canvas>
     </div>
 
     <div id="gw-timetravel-bar" class="bar" aria-label="Instant save-state time-travel scrubber">
@@ -309,6 +333,20 @@
           </div>
         </div>
         <div style="display:flex;flex-direction:column;gap:8px">
+          <div class="room-box">
+            <div class="drawer-head">
+              <span class="stat-label">Cloudflare Durable Object Live Room (WebSocket 32B Relay)</span>
+              <span id="gw-room-status" class="badge">Offline</span>
+            </div>
+            <div class="group">
+              <input id="gw-room-url" class="text-in" type="url" value="https://blood-gateway-relay.winkky.workers.dev" aria-label="Relay worker URL" />
+              <input id="gw-room-code" class="text-in" type="text" placeholder="ROOM42" aria-label="Room code" />
+            </div>
+            <div class="group">
+              <button type="button" id="gw-room-connect">Join Room</button>
+              <button type="button" id="gw-room-share">Copy Room Link</button>
+            </div>
+          </div>
           <div class="drawer-head">
             <span class="stat-label">Serverless WebRTC DataChannel (manual SDP exchange)</span>
             <span id="gw-rtc-status" class="badge">Idle</span>
@@ -325,7 +363,7 @@
 
     <div id="gw-shader-drawer" class="drawer hidden">
       <div class="drawer-head">
-        <strong>Live WGSL / GLSL Shader Editor &amp; Hot-Swap</strong>
+        <strong>Live WGSL / GLSL / Compute Shader Editor &amp; Hot-Swap</strong>
         <span id="gw-shader-status" class="badge">Ready</span>
       </div>
       <div class="group">
@@ -333,9 +371,9 @@
         <button type="button" id="gw-shader-reset">Reset to WASM Source</button>
         <button type="button" id="gw-shader-fx-crt">Inject CRT + Pulse FX</button>
         <button type="button" id="gw-shader-fx-invert">Inject Neon Invert FX</button>
-        <span class="sub">Read via cart_shader_wgsl(100) / cart_shader_glsl(100); keeps last working pipeline on syntax error</span>
+        <span class="sub">Read via cart_shader_wgsl(100) / cart_shader_glsl(100) / cart_compute_wgsl(101); keeps last working pipeline on syntax error</span>
       </div>
-      <div class="split">
+      <div class="split-3">
         <div style="display:flex;flex-direction:column;gap:6px">
           <div class="drawer-head">
             <span class="stat-label">WGSL (WebGPU)</span>
@@ -349,6 +387,13 @@
             <span id="gw-shader-glsl-size" class="badge">0 B</span>
           </div>
           <textarea id="gw-shader-glsl" class="code-edit" spellcheck="false" aria-label="Live GLSL ES 3.00 fragment shader source"></textarea>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:6px">
+          <div class="drawer-head">
+            <span class="stat-label">Compute WGSL (PIPE_CUSTOM_COMPUTE=101)</span>
+            <span id="gw-shader-compute-size" class="badge">0 B</span>
+          </div>
+          <textarea id="gw-shader-compute" class="code-edit" spellcheck="false" aria-label="Live custom WebGPU compute shader source"></textarea>
         </div>
       </div>
     </div>
@@ -364,14 +409,15 @@
     <div id="gw-live-announce" class="sr-only" aria-live="polite"></div>
   </div>
   <script type="module">
-    import { startGatewayV4 } from './gateway_v4.js';
-    startGatewayV4({
+    import { startGatewayV5 } from './gateway_v5.js';
+    startGatewayV5({
       builtinCarts: [
         { id: 'particles', url: '../dist/cart_particles.wasm' },
         { id: 'sdf_raymarch', url: '../dist/cart_sdf_raymarch.wasm' },
         { id: 'wave_mesh', url: '../dist/cart_wave_mesh.wasm' },
         { id: 'cad_kinematics', url: '../dist/cart_cad_kinematics.wasm' },
         { id: 'shader_forge', url: '../dist/cart_shader_forge.wasm' },
+        { id: 'marble_arena', url: '../dist/cart_marble_arena.wasm' },
       ],
       fusedPatchbay: { url: '../dist/cart_patchbay_fused.wasm' },
     }).catch((err) => {

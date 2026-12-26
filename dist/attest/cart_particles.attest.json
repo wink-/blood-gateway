@@ -1,10 +1,10 @@
 {
   "schema": "wasmshake/attest/v1",
   "wasmshake_version": "0.9.0",
-  "input_sha256": "721a7237b148a38e45993413e45a05f29db596018a637d7d49b9ffe19105c259",
-  "output_sha256": "10516252998510f0a07991ed680f45d245f720c0851d887d309694aa807e4122",
-  "input_bytes": 26037,
-  "output_bytes": 23095,
+  "input_sha256": "f966c974d15885f876adbc7158e1b027ee8a757fa5ab541fde50cdb67360d455",
+  "output_sha256": "9380aa57b6015041b0592ec7ceb6867feece09b0fa929df84031d7dd2b218ae2",
+  "input_bytes": 26038,
+  "output_bytes": 23096,
   "profile_sha256": "",
   "leadin_receipt_sha256": "",
   "flags": {

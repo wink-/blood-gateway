@@ -1,0 +1,531 @@
+// Indexed 3D triangle mesh builder for Blood Arena: Marble Foundry (Gateway ABI v4).
+// Writes interleaved vertices (9 floats / 36 B each: px, py, pz, nx, ny, nz, r, g, b)
+// into `aux[0..16383]` and packed u32 triangle indices (`std.f32.from_bits(idx)`)
+// into `aux[16384..22527]` (byte offset 65536). Every triangle is verified CCW outward.
+namespace cart_arena
+
+pub const AUX_LEN: u64 = 24576
+pub const AUX_VERTS_OFF: u64 = 0
+pub const AUX_INDICES_OFF: u64 = 16384
+pub const INDICES_BYTE_OFF: u32 = 65536u32
+pub const VERT_FLOATS: u64 = 9
+pub const VERT_BYTES: u32 = 36u32
+pub const MAX_VERTS: u32 = 1820u32
+pub const MAX_INDICES: u32 = 6144u32
+
+// Mode 1 tilted pinball runway elevation helper: higher at back (-Z), sloping toward +Z.
+pub const CHUTE_SLOPE: f32 = 0.068
+pub const CHUTE_Z_REF: f32 = 4.5
+
+pub fn chute_y(z: f32) -> f32 {
+    (CHUTE_Z_REF - z) * CHUTE_SLOPE
+}
+
+priv fn push_vert(
+    mut aux: [f32],
+    mut counts: [u32],
+    px: f32,
+    py: f32,
+    pz: f32,
+    nx: f32,
+    ny: f32,
+    nz: f32,
+    r: f32,
+    g: f32,
+    b: f32,
+) -> u32 {
+    let idx: u32 = counts[0]
+    if idx >= MAX_VERTS {
+        return MAX_VERTS
+    }
+    let off: u64 = AUX_VERTS_OFF + idx.to_u64() * VERT_FLOATS
+    aux[off] = gw_abi.safe_f32(px, 0.0)
+    aux[off + 1] = gw_abi.safe_f32(py, 0.0)
+    aux[off + 2] = gw_abi.safe_f32(pz, 0.0)
+    aux[off + 3] = gw_abi.safe_f32(nx, 0.0)
+    aux[off + 4] = gw_abi.safe_f32(ny, 1.0)
+    aux[off + 5] = gw_abi.safe_f32(nz, 0.0)
+    aux[off + 6] = gw_abi.clamp_f32(gw_abi.safe_f32(r, 0.5), 0.0, 1.0)
+    aux[off + 7] = gw_abi.clamp_f32(gw_abi.safe_f32(g, 0.5), 0.0, 1.0)
+    aux[off + 8] = gw_abi.clamp_f32(gw_abi.safe_f32(b, 0.5), 0.0, 1.0)
+    counts[0] = idx + 1u32
+    idx
+}
+
+priv fn push_tri_idx(mut aux: [f32], mut counts: [u32], a: u32, b: u32, c: u32) {
+    let vcount: u32 = counts[0]
+    let icount: u32 = counts[1]
+    if icount + 3u32 > MAX_INDICES { return }
+    if a >= vcount || b >= vcount || c >= vcount { return }
+    let off: u64 = AUX_INDICES_OFF + icount.to_u64()
+    aux[off] = std.f32.from_bits(a)
+    aux[off + 1] = std.f32.from_bits(b)
+    aux[off + 2] = std.f32.from_bits(c)
+    counts[1] = icount + 3u32
+}
+
+// Emits a flat-shaded triangle whose winding is guaranteed CCW relative to (enx, eny, enz).
+priv fn push_flat_tri(
+    mut aux: [f32],
+    mut counts: [u32],
+    ax: f32,
+    ay: f32,
+    az: f32,
+    bx: f32,
+    by: f32,
+    bz: f32,
+    cx: f32,
+    cy: f32,
+    cz: f32,
+    enx: f32,
+    eny: f32,
+    enz: f32,
+    r: f32,
+    g: f32,
+    b: f32,
+) {
+    if counts[0] + 3u32 > MAX_VERTS || counts[1] + 3u32 > MAX_INDICES { return }
+    let e1x: f32 = bx - ax
+    let e1y: f32 = by - ay
+    let e1z: f32 = bz - az
+    let e2x: f32 = cx - ax
+    let e2y: f32 = cy - ay
+    let e2z: f32 = cz - az
+    let nx: f32 = e1y * e2z - e1z * e2y
+    let ny: f32 = e1z * e2x - e1x * e2z
+    let nz: f32 = e1x * e2y - e1y * e2x
+    let len: f32 = std.f32.sqrt(nx * nx + ny * ny + nz * nz)
+    if len < 0.00001 { return }
+    let inv: f32 = 1.0 / len
+    let unx: f32 = nx * inv
+    let uny: f32 = ny * inv
+    let unz: f32 = nz * inv
+    let dot: f32 = unx * enx + uny * eny + unz * enz
+    if dot >= 0.0 {
+        let i0: u32 = push_vert(mut aux, mut counts, ax, ay, az, unx, uny, unz, r, g, b)
+        let i1: u32 = push_vert(mut aux, mut counts, bx, by, bz, unx, uny, unz, r, g, b)
+        let i2: u32 = push_vert(mut aux, mut counts, cx, cy, cz, unx, uny, unz, r, g, b)
+        push_tri_idx(mut aux, mut counts, i0, i1, i2)
+    } else {
+        let i0: u32 = push_vert(mut aux, mut counts, ax, ay, az, -unx, -uny, -unz, r, g, b)
+        let i1: u32 = push_vert(mut aux, mut counts, cx, cy, cz, -unx, -uny, -unz, r, g, b)
+        let i2: u32 = push_vert(mut aux, mut counts, bx, by, bz, -unx, -uny, -unz, r, g, b)
+        push_tri_idx(mut aux, mut counts, i0, i1, i2)
+    }
+}
+
+// Emits a flat-shaded quad guaranteed CCW relative to outward hint (enx, eny, enz).
+priv fn push_flat_quad(
+    mut aux: [f32],
+    mut counts: [u32],
+    ax: f32,
+    ay: f32,
+    az: f32,
+    bx: f32,
+    by: f32,
+    bz: f32,
+    cx: f32,
+    cy: f32,
+    cz: f32,
+    dx: f32,
+    dy: f32,
+    dz: f32,
+    enx: f32,
+    eny: f32,
+    enz: f32,
+    r: f32,
+    g: f32,
+    b: f32,
+) {
+    if counts[0] + 4u32 > MAX_VERTS || counts[1] + 6u32 > MAX_INDICES { return }
+    let e1x: f32 = bx - ax
+    let e1y: f32 = by - ay
+    let e1z: f32 = bz - az
+    let e2x: f32 = cx - ax
+    let e2y: f32 = cy - ay
+    let e2z: f32 = cz - az
+    let nx: f32 = e1y * e2z - e1z * e2y
+    let ny: f32 = e1z * e2x - e1x * e2z
+    let nz: f32 = e1x * e2y - e1y * e2x
+    let len: f32 = std.f32.sqrt(nx * nx + ny * ny + nz * nz)
+    if len < 0.00001 { return }
+    let inv: f32 = 1.0 / len
+    let unx: f32 = nx * inv
+    let uny: f32 = ny * inv
+    let unz: f32 = nz * inv
+    let dot: f32 = unx * enx + uny * eny + unz * enz
+    if dot >= 0.0 {
+        let i0: u32 = push_vert(mut aux, mut counts, ax, ay, az, unx, uny, unz, r, g, b)
+        let i1: u32 = push_vert(mut aux, mut counts, bx, by, bz, unx, uny, unz, r, g, b)
+        let i2: u32 = push_vert(mut aux, mut counts, cx, cy, cz, unx, uny, unz, r, g, b)
+        let i3: u32 = push_vert(mut aux, mut counts, dx, dy, dz, unx, uny, unz, r, g, b)
+        push_tri_idx(mut aux, mut counts, i0, i1, i2)
+        push_tri_idx(mut aux, mut counts, i0, i2, i3)
+    } else {
+        let i0: u32 = push_vert(mut aux, mut counts, ax, ay, az, -unx, -uny, -unz, r, g, b)
+        let i1: u32 = push_vert(mut aux, mut counts, dx, dy, dz, -unx, -uny, -unz, r, g, b)
+        let i2: u32 = push_vert(mut aux, mut counts, cx, cy, cz, -unx, -uny, -unz, r, g, b)
+        let i3: u32 = push_vert(mut aux, mut counts, bx, by, bz, -unx, -uny, -unz, r, g, b)
+        push_tri_idx(mut aux, mut counts, i0, i1, i2)
+        push_tri_idx(mut aux, mut counts, i0, i2, i3)
+    }
+}
+
+// Emits a crisp axis-aligned box with slightly shaded side faces for sculptural depth.
+priv fn push_box(
+    mut aux: [f32],
+    mut counts: [u32],
+    x0: f32,
+    y0: f32,
+    z0: f32,
+    x1: f32,
+    y1: f32,
+    z1: f32,
+    tr: f32,
+    tg: f32,
+    tb: f32,
+    sr: f32,
+    sg: f32,
+    sb: f32,
+) {
+    // Top (+Y)
+    push_flat_quad(mut aux, mut counts, x0, y1, z0, x0, y1, z1, x1, y1, z1, x1, y1, z0, 0.0, 1.0, 0.0, tr, tg, tb)
+    // Bottom (-Y)
+    push_flat_quad(mut aux, mut counts, x0, y0, z0, x1, y0, z0, x1, y0, z1, x0, y0, z1, 0.0, -1.0, 0.0, sr * 0.72, sg * 0.72, sb * 0.72)
+    // Front (+Z)
+    push_flat_quad(mut aux, mut counts, x0, y0, z1, x1, y0, z1, x1, y1, z1, x0, y1, z1, 0.0, 0.0, 1.0, sr, sg, sb)
+    // Back (-Z)
+    push_flat_quad(mut aux, mut counts, x1, y0, z0, x0, y0, z0, x0, y1, z0, x1, y1, z0, 0.0, 0.0, -1.0, sr * 0.88, sg * 0.88, sb * 0.88)
+    // Right (+X)
+    push_flat_quad(mut aux, mut counts, x1, y0, z1, x1, y0, z0, x1, y1, z0, x1, y1, z1, 1.0, 0.0, 0.0, sr * 0.94, sg * 0.94, sb * 0.94)
+    // Left (-X)
+    push_flat_quad(mut aux, mut counts, x0, y0, z0, x0, y0, z1, x0, y1, z1, x0, y1, z0, -1.0, 0.0, 0.0, sr * 0.86, sg * 0.86, sb * 0.86)
+}
+
+// Emits a tilted slab whose top follows y(z0) at back and y(z1) at front, with constant thickness.
+priv fn push_tilted_slab(
+    mut aux: [f32],
+    mut counts: [u32],
+    x0: f32,
+    x1: f32,
+    z0: f32,
+    z1: f32,
+    y_top0: f32,
+    y_top1: f32,
+    thick: f32,
+    tr: f32,
+    tg: f32,
+    tb: f32,
+    sr: f32,
+    sg: f32,
+    sb: f32,
+) {
+    let yb0: f32 = y_top0 - thick
+    let yb1: f32 = y_top1 - thick
+    // Top face
+    push_flat_quad(mut aux, mut counts, x0, y_top0, z0, x0, y_top1, z1, x1, y_top1, z1, x1, y_top0, z0, 0.0, 1.0, 0.0, tr, tg, tb)
+    // Bottom face
+    push_flat_quad(mut aux, mut counts, x0, yb0, z0, x1, yb0, z0, x1, yb1, z1, x0, yb1, z1, 0.0, -1.0, 0.0, sr * 0.72, sg * 0.72, sb * 0.72)
+    // Front (+Z)
+    push_flat_quad(mut aux, mut counts, x0, yb1, z1, x1, yb1, z1, x1, y_top1, z1, x0, y_top1, z1, 0.0, 0.0, 1.0, sr, sg, sb)
+    // Back (-Z)
+    push_flat_quad(mut aux, mut counts, x1, yb0, z0, x0, yb0, z0, x0, y_top0, z0, x1, y_top0, z0, 0.0, 0.0, -1.0, sr * 0.88, sg * 0.88, sb * 0.88)
+    // Right (+X)
+    push_flat_quad(mut aux, mut counts, x1, yb1, z1, x1, yb0, z0, x1, y_top0, z0, x1, y_top1, z1, 1.0, 0.0, 0.0, sr * 0.94, sg * 0.94, sb * 0.94)
+    // Left (-X)
+    push_flat_quad(mut aux, mut counts, x0, yb0, z0, x0, yb1, z1, x0, y_top1, z1, x0, y_top0, z0, -1.0, 0.0, 0.0, sr * 0.86, sg * 0.86, sb * 0.86)
+}
+
+// Emits a wedge ramp sitting flat on y_base, climbing from z_low (y_base) to z_high (y_top).
+priv fn push_ramp_z(
+    mut aux: [f32],
+    mut counts: [u32],
+    x0: f32,
+    x1: f32,
+    z_high: f32,
+    z_low: f32,
+    y_base: f32,
+    y_top: f32,
+    tr: f32,
+    tg: f32,
+    tb: f32,
+    sr: f32,
+    sg: f32,
+    sb: f32,
+) {
+    // Sloped deck (+Y/+Z hint)
+    push_flat_quad(mut aux, mut counts, x0, y_top, z_high, x0, y_base, z_low, x1, y_base, z_low, x1, y_top, z_high, 0.0, 1.0, 0.25, tr, tg, tb)
+    // High vertical back face (-Z)
+    push_flat_quad(mut aux, mut counts, x1, y_base, z_high, x0, y_base, z_high, x0, y_top, z_high, x1, y_top, z_high, 0.0, 0.0, -1.0, sr, sg, sb)
+    // Right triangle side (+X)
+    push_flat_tri(mut aux, mut counts, x1, y_base, z_low, x1, y_base, z_high, x1, y_top, z_high, 1.0, 0.0, 0.0, sr * 0.94, sg * 0.94, sb * 0.94)
+    // Left triangle side (-X)
+    push_flat_tri(mut aux, mut counts, x0, y_base, z_high, x0, y_base, z_low, x0, y_top, z_high, -1.0, 0.0, 0.0, sr * 0.86, sg * 0.86, sb * 0.86)
+}
+
+// Emits a tapered crystalline keel hanging below a floating island deck (Sky Islands).
+priv fn push_island_keel(
+    mut aux: [f32],
+    mut counts: [u32],
+    x0: f32,
+    x1: f32,
+    z0: f32,
+    z1: f32,
+    y_top: f32,
+    y_tip: f32,
+    r: f32,
+    g: f32,
+    b: f32,
+) {
+    let cx: f32 = (x0 + x1) * 0.5
+    let cz: f32 = (z0 + z1) * 0.5
+    push_flat_tri(mut aux, mut counts, x0, y_top, z1, x1, y_top, z1, cx, y_tip, cz, 0.0, -0.4, 1.0, r, g, b)
+    push_flat_tri(mut aux, mut counts, x1, y_top, z1, x1, y_top, z0, cx, y_tip, cz, 1.0, -0.4, 0.0, r * 0.88, g * 0.90, b * 0.94)
+    push_flat_tri(mut aux, mut counts, x1, y_top, z0, x0, y_top, z0, cx, y_tip, cz, 0.0, -0.4, -1.0, r * 0.78, g * 0.82, b * 0.88)
+    push_flat_tri(mut aux, mut counts, x0, y_top, z0, x0, y_top, z1, cx, y_tip, cz, -1.0, -0.4, 0.0, r * 0.85, g * 0.86, b * 0.92)
+}
+
+// Emits a thin flat top-surface trim strip (2 triangles) slightly above a deck to prevent z-fighting.
+priv fn push_top_strip(
+    mut aux: [f32],
+    mut counts: [u32],
+    x0: f32,
+    x1: f32,
+    z0: f32,
+    z1: f32,
+    y0: f32,
+    y1: f32,
+    r: f32,
+    g: f32,
+    b: f32,
+) {
+    push_flat_quad(mut aux, mut counts, x0, y0, z0, x0, y1, z1, x1, y1, z1, x1, y0, z0, 0.0, 1.0, 0.0, r, g, b)
+}
+
+// Emits a rotating octagonal bumper prism with a two-tone glowing upper collar band (25 verts, 40 tris).
+priv fn push_bumper_prism(
+    mut aux: [f32],
+    mut counts: [u32],
+    cx: f32,
+    base_y: f32,
+    cz: f32,
+    radius: f32,
+    height: f32,
+    phase: f32,
+    flash: f32,
+    body_r: f32,
+    body_g: f32,
+    body_b: f32,
+    ring_r: f32,
+    ring_g: f32,
+    ring_b: f32,
+) {
+    let sides: u64 = 8
+    if counts[0] + 25u32 > MAX_VERTS || counts[1] + 120u32 > MAX_INDICES { return }
+    let base_v: u32 = counts[0]
+    let y0: f32 = base_y
+    let y_mid: f32 = base_y + height * 0.56
+    let y_top: f32 = base_y + height
+    let r_mid: f32 = radius * (1.0 + 0.14 * flash)
+    let r_top: f32 = radius * 0.86
+
+    // Glow boost mixes smoothly toward bright white-gold during bumper hit flashes.
+    let fl: f32 = gw_abi.clamp_f32(flash, 0.0, 1.0)
+    let mr: f32 = gw_abi.clamp_f32(ring_r + (1.0 - ring_r) * fl * 0.65, 0.0, 1.0)
+    let mg: f32 = gw_abi.clamp_f32(ring_g + (1.0 - ring_g) * fl * 0.55, 0.0, 1.0)
+    let mb: f32 = gw_abi.clamp_f32(ring_b + (0.85 - ring_b) * fl * 0.35, 0.0, 1.0)
+
+    // Ring 0 (bottom): base_v + 0..7
+    for i in 0..sides {
+        let ang: f32 = phase + i.to_f32() * (std.f32.TAU / 8.0)
+        let ca: f32 = std.f32.cos(ang)
+        let sa: f32 = std.f32.sin(ang)
+        let stripe: f32 = if (i & 1) == 0 { 1.0 } else { 0.72 }
+        let _ = push_vert(mut aux, mut counts, cx + ca * radius, y0, cz + sa * radius, ca, 0.10, sa, body_r * stripe, body_g * stripe, body_b * stripe)
+    }
+    // Ring 1 (glowing equatorial collar): base_v + 8..15
+    for i in 0..sides {
+        let ang: f32 = phase + i.to_f32() * (std.f32.TAU / 8.0)
+        let ca: f32 = std.f32.cos(ang)
+        let sa: f32 = std.f32.sin(ang)
+        let _ = push_vert(mut aux, mut counts, cx + ca * r_mid, y_mid, cz + sa * r_mid, ca, 0.22, sa, mr, mg, mb)
+    }
+    // Ring 2 (top rim): base_v + 16..23
+    for i in 0..sides {
+        let ang: f32 = phase + i.to_f32() * (std.f32.TAU / 8.0)
+        let ca: f32 = std.f32.cos(ang)
+        let sa: f32 = std.f32.sin(ang)
+        let _ = push_vert(mut aux, mut counts, cx + ca * r_top, y_top, cz + sa * r_top, ca * 0.45, 0.89, sa * 0.45, mr, mg, mb)
+    }
+    // Center top cap vertex: base_v + 24
+    let top_c: u32 = push_vert(mut aux, mut counts, cx, y_top + 0.08, cz, 0.0, 1.0, 0.0, gw_abi.clamp_f32(body_r * 1.15 + fl * 0.4, 0.0, 1.0), gw_abi.clamp_f32(body_g * 1.15 + fl * 0.35, 0.0, 1.0), gw_abi.clamp_f32(body_b * 1.15 + fl * 0.2, 0.0, 1.0))
+
+    for i in 0..sides {
+        let ni: u32 = ((i + 1) % sides).to_u32()
+        let ii: u32 = i.to_u32()
+        let b0: u32 = base_v + ii
+        let b1: u32 = base_v + ni
+        let m0: u32 = base_v + 8u32 + ii
+        let m1: u32 = base_v + 8u32 + ni
+        let t0: u32 = base_v + 16u32 + ii
+        let t1: u32 = base_v + 16u32 + ni
+        // Lower shaft CCW outward: (b0, m0, m1) + (b0, m1, b1)
+        push_tri_idx(mut aux, mut counts, b0, m0, m1)
+        push_tri_idx(mut aux, mut counts, b0, m1, b1)
+        // Upper beveled collar CCW outward: (m0, t0, t1) + (m0, t1, m1)
+        push_tri_idx(mut aux, mut counts, m0, t0, t1)
+        push_tri_idx(mut aux, mut counts, m0, t1, m1)
+        // Top cap CCW upward (+Y): (top_c, t1, t0)
+        push_tri_idx(mut aux, mut counts, top_c, t1, t0)
+    }
+}
+
+// Emits a rotating flat-shaded crystal octahedron orb (24 verts, 8 tris).
+priv fn push_orb_octa(
+    mut aux: [f32],
+    mut counts: [u32],
+    cx: f32,
+    cy: f32,
+    cz: f32,
+    rad: f32,
+    phase: f32,
+    r: f32,
+    g: f32,
+    b: f32,
+) {
+    let ry: f32 = rad * 1.32
+    let p0x: f32 = cx + std.f32.cos(phase) * rad
+    let p0z: f32 = cz + std.f32.sin(phase) * rad
+    let p1x: f32 = cx + std.f32.cos(phase + std.f32.TAU * 0.25) * rad
+    let p1z: f32 = cz + std.f32.sin(phase + std.f32.TAU * 0.25) * rad
+    let p2x: f32 = cx + std.f32.cos(phase + std.f32.TAU * 0.50) * rad
+    let p2z: f32 = cz + std.f32.sin(phase + std.f32.TAU * 0.50) * rad
+    let p3x: f32 = cx + std.f32.cos(phase + std.f32.TAU * 0.75) * rad
+    let p3z: f32 = cz + std.f32.sin(phase + std.f32.TAU * 0.75) * rad
+
+    // Upper 4 crystal facets
+    push_flat_tri(mut aux, mut counts, p1x, cy, p1z, p0x, cy, p0z, cx, cy + ry, cz, p0x + p1x - 2.0 * cx, 0.7, p0z + p1z - 2.0 * cz, gw_abi.clamp_f32(r * 1.15, 0.0, 1.0), gw_abi.clamp_f32(g * 1.15, 0.0, 1.0), gw_abi.clamp_f32(b * 1.05, 0.0, 1.0))
+    push_flat_tri(mut aux, mut counts, p2x, cy, p2z, p1x, cy, p1z, cx, cy + ry, cz, p1x + p2x - 2.0 * cx, 0.7, p1z + p2z - 2.0 * cz, r, g, b)
+    push_flat_tri(mut aux, mut counts, p3x, cy, p3z, p2x, cy, p2z, cx, cy + ry, cz, p2x + p3x - 2.0 * cx, 0.7, p2z + p3z - 2.0 * cz, gw_abi.clamp_f32(r * 1.12, 0.0, 1.0), gw_abi.clamp_f32(g * 1.08, 0.0, 1.0), gw_abi.clamp_f32(b * 1.18, 0.0, 1.0))
+    push_flat_tri(mut aux, mut counts, p0x, cy, p0z, p3x, cy, p3z, cx, cy + ry, cz, p3x + p0x - 2.0 * cx, 0.7, p3z + p0z - 2.0 * cz, r * 0.94, g * 0.96, b)
+    // Lower 4 crystal facets
+    push_flat_tri(mut aux, mut counts, p0x, cy, p0z, p1x, cy, p1z, cx, cy - ry, cz, p0x + p1x - 2.0 * cx, -0.7, p0z + p1z - 2.0 * cz, r * 0.78, g * 0.80, b * 0.90)
+    push_flat_tri(mut aux, mut counts, p1x, cy, p1z, p2x, cy, p2z, cx, cy - ry, cz, p1x + p2x - 2.0 * cx, -0.7, p1z + p2z - 2.0 * cz, r * 0.85, g * 0.86, b * 0.95)
+    push_flat_tri(mut aux, mut counts, p2x, cy, p2z, p3x, cy, p3z, cx, cy - ry, cz, p2x + p3x - 2.0 * cx, -0.7, p2z + p3z - 2.0 * cz, r * 0.74, g * 0.78, b * 0.88)
+    push_flat_tri(mut aux, mut counts, p3x, cy, p3z, p0x, cy, p0z, cx, cy - ry, cz, p3x + p0x - 2.0 * cx, -0.7, p3z + p0z - 2.0 * cz, r * 0.82, g * 0.84, b * 0.94)
+}
+
+// Emits a crisp 8-sided grounded contact shadow disc beneath the player marble (9 verts, 8 tris).
+priv fn push_shadow_disc(
+    mut aux: [f32],
+    mut counts: [u32],
+    cx: f32,
+    y: f32,
+    cz: f32,
+    rad: f32,
+    r: f32,
+    g: f32,
+    b: f32,
+) {
+    let sides: u64 = 8
+    if counts[0] + 9u32 > MAX_VERTS || counts[1] + 24u32 > MAX_INDICES { return }
+    let c_idx: u32 = push_vert(mut aux, mut counts, cx, y, cz, 0.0, 1.0, 0.0, r, g, b)
+    for i in 0..sides {
+        let ang: f32 = i.to_f32() * (std.f32.TAU / 8.0)
+        let _ = push_vert(mut aux, mut counts, cx + std.f32.cos(ang) * rad, y, cz + std.f32.sin(ang) * rad, 0.0, 1.0, 0.0, r * 1.15, g * 1.15, b * 1.15)
+    }
+    for i in 0..sides {
+        let i0: u32 = c_idx + 1u32 + i.to_u32()
+        let i1: u32 = c_idx + 1u32 + ((i + 1) % sides).to_u32()
+        push_tri_idx(mut aux, mut counts, c_idx, i1, i0)
+    }
+}
+
+// Emits the high-contrast player marble (10x18 smooth UV sphere: 209 verts, 324 tris)
+// with tumbling crimson/gold/cyan equatorial & meridian stripes so roll motion reads clearly.
+priv fn push_marble(
+    mut aux: [f32],
+    mut counts: [u32],
+    mx: f32,
+    my: f32,
+    mz: f32,
+    rad: f32,
+    roll_x: f32,
+    roll_z: f32,
+    theme_light: bool,
+    flash: f32,
+) {
+    let stacks: u64 = 10
+    let slices: u64 = 18
+    let v_needed: u32 = ((stacks + 1) * (slices + 1)).to_u32()
+    if counts[0] + v_needed > MAX_VERTS || counts[1] + 972u32 > MAX_INDICES { return }
+
+    let base_v: u32 = counts[0]
+    let cx_r: f32 = std.f32.cos(roll_x)
+    let sx_r: f32 = std.f32.sin(roll_x)
+    let cz_r: f32 = std.f32.cos(roll_z)
+    let sz_r: f32 = std.f32.sin(roll_z)
+    let fl: f32 = gw_abi.clamp_f32(flash, 0.0, 1.0)
+
+    for s in 0..=stacks {
+        let v: f32 = s.to_f32() / stacks.to_f32()
+        let phi: f32 = v * std.f32.PI
+        let sin_p: f32 = std.f32.sin(phi)
+        let cos_p: f32 = std.f32.cos(phi)
+        for k in 0..=slices {
+            let u: f32 = k.to_f32() / slices.to_f32()
+            let theta: f32 = u * std.f32.TAU
+            let nx: f32 = sin_p * std.f32.cos(theta)
+            let ny: f32 = cos_p
+            let nz: f32 = sin_p * std.f32.sin(theta)
+
+            // Rotate normal in local marble space so bands tumble realistically as you roll.
+            let ry1: f32 = ny * cx_r - nz * sx_r
+            let rz1: f32 = ny * sx_r + nz * cx_r
+            let lx: f32 = nx * cz_r - ry1 * sz_r
+            let ly: f32 = nx * sz_r + ry1 * cz_r
+            let lz: f32 = rz1
+
+            let cr: f32 = 0.96
+            let cg: f32 = 0.22
+            let cb: f32 = 0.30
+            if std.f32.abs(ly) < 0.22 {
+                // Radiant gold equatorial stripe
+                cr = 1.0
+                cg = 0.84
+                cb = 0.24
+            } else if std.f32.abs(lx) < 0.16 && lz > -0.15 {
+                // Electric cyan meridian crest
+                cr = if theme_light { 0.06 } else { 0.18 }
+                cg = if theme_light { 0.62 } else { 0.94 }
+                cb = 1.0
+            } else if theme_light {
+                cr = 0.88
+                cg = 0.16
+                cb = 0.28
+            }
+            cr = gw_abi.clamp_f32(cr + fl * (1.0 - cr) * 0.55, 0.0, 1.0)
+            cg = gw_abi.clamp_f32(cg + fl * (1.0 - cg) * 0.55, 0.0, 1.0)
+            cb = gw_abi.clamp_f32(cb + fl * (0.92 - cb) * 0.45, 0.0, 1.0)
+
+            let _ = push_vert(mut aux, mut counts, mx + nx * rad, my + ny * rad, mz + nz * rad, nx, ny, nz, cr, cg, cb)
+        }
+    }
+
+    let stride: u32 = (slices + 1).to_u32()
+    for s in 0..stacks {
+        for k in 0..slices {
+            let a: u32 = base_v + s.to_u32() * stride + k.to_u32()
+            let b: u32 = a + stride
+            let c: u32 = b + 1u32
+            let d: u32 = a + 1u32
+            // Right-handed outward CCW: cross(a->d, a->b) points radially outward.
+            if s > 0 {
+                push_tri_idx(mut aux, mut counts, a, d, b)
+            }
+            if s + 1 < stacks {
+                push_tri_idx(mut aux, mut counts, d, c, b)
+            }
+        }
+    }
+}

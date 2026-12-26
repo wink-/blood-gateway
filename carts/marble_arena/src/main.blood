@@ -1,0 +1,1283 @@
+// Cartridge 6: Blood Arena: Marble Foundry (Gateway ABI v4)
+// Playable deterministic 3D physics game streaming arbitrary indexed triangle meshes
+// (`CMD_DRAW_INDEXED`) across 3 distinct arenas with keyboard/pointer controls,
+// combo scoring, audio event bus (`aux[24000..24011]`), and `SceneSink` telemetry.
+namespace cart_arena
+
+const CART_ID: u32 = 6u32
+const STATE_LEN: u64 = 64
+const ROOT_MAGIC: u32 = 0x4D41_5234u32
+
+const NUM_ORBS: u64 = 8
+const MARBLE_R: f32 = 0.28
+const BUMPER_R: f32 = 0.54
+const BUMPER_H: f32 = 0.78
+const ORB_R: f32 = 0.25
+const ORB_PICKUP_R: f32 = 0.48
+const JUMP_VEL: f32 = 6.2
+const COYOTE_MAX: f32 = 0.14
+const FALL_Y: f32 = -2.6
+const COMBO_DECAY_S: f32 = 4.0
+const CLEAR_PAUSE_S: f32 = 1.6
+const MAX_COMBO: f32 = 8.0
+
+// State buffer layout (`STATE_LEN = 64`).
+const ST_MX: u64 = 0
+const ST_MY: u64 = 1
+const ST_MZ: u64 = 2
+const ST_VX: u64 = 3
+const ST_VY: u64 = 4
+const ST_VZ: u64 = 5
+const ST_GROUNDED: u64 = 6
+const ST_COYOTE: u64 = 7
+const ST_YAW: u64 = 8
+const ST_ORBIT: u64 = 9
+const ST_SCORE: u64 = 10
+const ST_COMBO: u64 = 11
+const ST_COMBO_TIMER: u64 = 12
+const ST_FALLS: u64 = 13
+const ST_STAGE_TIME: u64 = 14
+const ST_PREV_PDOWN: u64 = 15
+const ST_PREV_PX: u64 = 16
+const ST_PREV_PY: u64 = 17
+const ST_CLEAR_TIMER: u64 = 18
+const ST_BUMPER_PHASE: u64 = 19
+const ST_LAST_SND_MASK: u64 = 20
+const ST_LAST_SND_INT: u64 = 21
+const ST_MODE_INIT: u64 = 22
+const ST_CAM_X: u64 = 23
+const ST_CAM_Y: u64 = 24
+const ST_CAM_Z: u64 = 25
+const ST_CAM_TX: u64 = 26
+const ST_CAM_TZ: u64 = 27
+const ST_JUMP_CD: u64 = 28
+const ST_ROLL_X: u64 = 29
+const ST_ROLL_Z: u64 = 30
+const ST_FLASH: u64 = 31
+// 8 explicit orb-collected floats (`0.0` alive, `1.0` collected) at `state[32..39]`.
+const ST_ORB_BASE: u64 = 32
+// Redundant integer-as-f32 8-bit orb collected mask at `state[40]`.
+const ST_ORB_MASK: u64 = 40
+const ST_VERT_COUNT: u64 = 41
+const ST_TRI_COUNT: u64 = 42
+const ST_PAD_CD: u64 = 43
+const ST_CLEAR_COUNT: u64 = 44
+const ST_SEED_LOW: u64 = 45
+const ST_PENDING_SND: u64 = 46
+const ST_PENDING_SND_INT: u64 = 47
+const ST_SPEED_LAST: u64 = 48
+const ST_GRAV_LAST: u64 = 49
+const ST_BOUNCE_LAST: u64 = 50
+const ST_SPEED_PCT: u64 = 51
+const ST_BUMP_HIT_CD: u64 = 52
+
+const META_JSON: str = "{\"id\":\"marble_arena\",\"name\":\"Marble Arena\",\"tagline\":\"Playable 3D Blood physics game streaming indexed triangle meshes (WASD/Arrows + Space + Shift)\",\"modes\":[\"Foundry Ring\",\"Pinball Gauntlet\",\"Sky Islands\"],\"unitLabel\":\"Speed %\",\"unitMinGpu\":50,\"unitStepGpu\":10,\"unitMinCpu\":50,\"unitStepCpu\":10,\"p0\":{\"label\":\"Gravity\",\"min\":0.5,\"max\":2,\"step\":0.1,\"def\":1.0},\"p1\":{\"label\":\"Bounce\",\"min\":0.2,\"max\":1.1,\"step\":0.05,\"def\":0.75},\"action\":\"Jump Boost\"}"
+
+priv fn clamp_speed_pct(raw: u32) -> u32 {
+    if raw < 50u32 { 50u32 } else if raw > 200u32 { 200u32 } else { raw }
+}
+
+priv fn buffers_ok(ctrl: [u32], state: [f32], aux: [f32], uniforms: [f32]) -> bool {
+    ctrl.len() >= gw_abi.CTRL_LEN
+        && state.len() >= STATE_LEN
+        && aux.len() >= AUX_LEN
+        && uniforms.len() >= gw_abi.UNIFORM_LEN
+}
+
+// Writes `[x, y, z]` into `out` for the mode-specific marble spawn position.
+priv fn write_spawn_pos(mode: u32, mut out: [f32]) {
+    if mode == 0u32 {
+        out[0] = 0.0
+        out[1] = 0.9
+        out[2] = 2.2
+    } else if mode == 1u32 {
+        out[0] = 0.0
+        out[1] = 0.95
+        out[2] = 3.0
+    } else {
+        out[0] = 0.0
+        out[1] = 0.9
+        out[2] = 3.0
+    }
+}
+
+priv fn bumper_count_for_mode(mode: u32) -> u64 {
+    if mode == 1u32 { 4 } else { 2 }
+}
+
+// Writes `[cx, base_y, cz, radius]` for bumper `idx` in `mode`.
+priv fn write_bumper(mode: u32, idx: u64, mut out: [f32]) {
+    out[3] = BUMPER_R
+    if mode == 0u32 {
+        out[1] = 0.0
+        out[2] = -0.55
+        out[0] = if idx == 0 { -1.2 } else { 1.2 }
+    } else if mode == 1u32 {
+        let z: f32 = if idx == 0 {
+            -0.1
+        } else if idx == 1 {
+            -1.9
+        } else if idx == 2 {
+            -3.85
+        } else {
+            -5.55
+        }
+        out[0] = if idx == 0 {
+            -1.35
+        } else if idx == 1 {
+            1.35
+        } else if idx == 2 {
+            -1.25
+        } else {
+            1.25
+        }
+        out[1] = chute_y(z)
+        out[2] = z
+    } else {
+        out[1] = 0.42
+        out[2] = -1.05
+        out[0] = if idx == 0 { -2.65 } else { 2.65 }
+    }
+}
+
+// Writes `[ox, oy, oz]` for crystal orb `idx` (`0..7`) in `mode`.
+priv fn write_orb(mode: u32, idx: u64, mut out: [f32]) {
+    if mode == 0u32 {
+        if idx == 0 {
+            out[0] = 0.0
+            out[1] = 0.52
+            out[2] = 0.95
+        } else if idx == 1 {
+            out[0] = 3.1
+            out[1] = 0.66
+            out[2] = 0.85
+        } else if idx == 2 {
+            out[0] = 3.1
+            out[1] = 1.12
+            out[2] = -1.25
+        } else if idx == 3 {
+            out[0] = 1.8
+            out[1] = 0.54
+            out[2] = -3.1
+        } else if idx == 4 {
+            out[0] = 0.0
+            out[1] = 0.54
+            out[2] = -3.55
+        } else if idx == 5 {
+            out[0] = -1.8
+            out[1] = 0.54
+            out[2] = -3.1
+        } else if idx == 6 {
+            out[0] = -3.1
+            out[1] = 1.12
+            out[2] = -1.25
+        } else {
+            out[0] = -3.1
+            out[1] = 0.66
+            out[2] = 0.85
+        }
+    } else if mode == 1u32 {
+        let x: f32 = 0.0
+        let z: f32 = 1.4
+        if idx == 0 {
+            x = 0.0
+            z = 1.4
+        } else if idx == 1 {
+            x = 0.9
+            z = 0.05
+        } else if idx == 2 {
+            x = -0.35
+            z = -1.1
+        } else if idx == 3 {
+            x = -1.35
+            z = -2.45
+        } else if idx == 4 {
+            x = 0.1
+            z = -3.25
+        } else if idx == 5 {
+            x = 1.25
+            z = -4.45
+        } else if idx == 6 {
+            x = -0.25
+            z = -5.45
+        } else {
+            x = 0.0
+            z = -6.45
+        }
+        out[0] = x
+        out[1] = chute_y(z) + 0.5
+        out[2] = z
+    } else {
+        if idx == 0 {
+            out[0] = -0.9
+            out[1] = 0.52
+            out[2] = 1.9
+        } else if idx == 1 {
+            out[0] = 0.9
+            out[1] = 0.52
+            out[2] = 1.9
+        } else if idx == 2 {
+            out[0] = -3.65
+            out[1] = 0.94
+            out[2] = -0.45
+        } else if idx == 3 {
+            out[0] = -1.6
+            out[1] = 0.94
+            out[2] = -1.85
+        } else if idx == 4 {
+            out[0] = 3.65
+            out[1] = 0.94
+            out[2] = -0.45
+        } else if idx == 5 {
+            out[0] = 1.6
+            out[1] = 0.94
+            out[2] = -1.85
+        } else if idx == 6 {
+            out[0] = -1.15
+            out[1] = 1.44
+            out[2] = -5.55
+        } else {
+            out[0] = 1.15
+            out[1] = 1.44
+            out[2] = -5.55
+        }
+    }
+}
+
+// Evaluates exact supporting surface elevation at `(x, z)` for `mode`.
+// Returns `1` when supported and writes `[surface_y, slope_az_factor]`, else `0`.
+priv fn query_support(mode: u32, x: f32, z: f32, my: f32, mut out: [f32]) -> u32 {
+    out[0] = -10.0
+    out[1] = 0.0
+    let foot_y: f32 = my - MARBLE_R
+    if mode == 0u32 {
+        // Main square foundry deck [-5.0, 5.0] x [-5.0, 5.0] at y = 0.0.
+        let on_deck: bool = x >= -5.0 && x <= 5.0 && z >= -5.0 && z <= 5.0
+        if !on_deck { return 0u32 }
+        let surf: f32 = 0.0
+        let slope_z: f32 = 0.0
+        // Left & right angled ramp slabs: x in [-3.9, -2.3] or [2.3, 3.9], z in [-1.4, 1.6].
+        let on_ramp_x: bool = (x >= -3.9 && x <= -2.3) || (x >= 2.3 && x <= 3.9)
+        if on_ramp_x && z >= -1.4 && z <= 1.6 {
+            let t: f32 = (1.6 - z) / 3.0
+            let ry: f32 = t * 0.72
+            if foot_y >= ry - 0.34 {
+                surf = ry
+                slope_z = 0.24
+            }
+        }
+        out[0] = surf
+        out[1] = slope_z
+        1u32
+    } else if mode == 1u32 {
+        if x >= -3.2 && x <= 3.2 && z >= -7.5 && z <= 4.5 {
+            out[0] = chute_y(z)
+            out[1] = CHUTE_SLOPE
+            1u32
+        } else {
+            0u32
+        }
+    } else {
+        // 4 stepped floating island decks.
+        if x >= -2.2 && x <= 2.2 && z >= 1.2 && z <= 4.6 && foot_y >= -0.65 {
+            out[0] = 0.0
+            1u32
+        } else if x >= -4.5 && x <= -0.8 && z >= -2.5 && z <= 0.4 && foot_y >= -0.25 {
+            out[0] = 0.42
+            1u32
+        } else if x >= 0.8 && x <= 4.5 && z >= -2.5 && z <= 0.4 && foot_y >= -0.25 {
+            out[0] = 0.42
+            1u32
+        } else if x >= -2.4 && x <= 2.4 && z >= -6.6 && z <= -3.2 && foot_y >= 0.22 {
+            out[0] = 0.92
+            1u32
+        } else {
+            0u32
+        }
+    }
+}
+
+priv fn sync_orb_mask(mut state: [f32]) -> u32 {
+    let mask: u32 = 0u32
+    let count: u32 = 0u32
+    for i in 0..NUM_ORBS {
+        if state[ST_ORB_BASE + i] > 0.5 {
+            mask = mask | (1u32 << i.to_u32())
+            count += 1u32
+        }
+    }
+    state[ST_ORB_MASK] = mask.to_f32()
+    count
+}
+
+priv fn clear_all_orbs(mut state: [f32]) {
+    for i in 0..NUM_ORBS {
+        state[ST_ORB_BASE + i] = 0.0
+    }
+    state[ST_ORB_MASK] = 0.0
+}
+
+priv fn snap_camera(mut state: [f32]) {
+    let mx: f32 = state[ST_MX]
+    let my: f32 = state[ST_MY]
+    let mz: f32 = state[ST_MZ]
+    state[ST_CAM_TX] = mx * 0.55
+    state[ST_CAM_TZ] = mz * 0.60 - 0.65
+    state[ST_CAM_X] = mx * 0.65
+    state[ST_CAM_Y] = gw_abi.clamp_f32(3.85 + (if my > 0.0 { my } else { 0.0 }) * 0.65, 3.8, 4.95)
+    state[ST_CAM_Z] = mz + 6.5
+}
+
+priv fn respawn_marble(mut state: [f32], mode: u32) {
+    let sp: [f32; 3] = [0.0; 3]
+    write_spawn_pos(mode, mut sp)
+    state[ST_MX] = sp[0]
+    state[ST_MY] = sp[1]
+    state[ST_MZ] = sp[2]
+    state[ST_VX] = 0.0
+    state[ST_VY] = 0.0
+    state[ST_VZ] = 0.0
+    state[ST_GROUNDED] = 0.0
+    state[ST_COYOTE] = 0.0
+    state[ST_JUMP_CD] = 0.0
+    state[ST_PAD_CD] = 0.0
+    state[ST_BUMP_HIT_CD] = 0.0
+}
+
+priv fn reset_arena_for_mode(mut state: [f32], mode: u32) {
+    respawn_marble(mut state, mode)
+    clear_all_orbs(mut state)
+    state[ST_COMBO] = 1.0
+    state[ST_COMBO_TIMER] = 0.0
+    state[ST_STAGE_TIME] = 0.0
+    state[ST_CLEAR_TIMER] = 0.0
+    state[ST_MODE_INIT] = mode.to_f32()
+    state[ST_ROLL_X] = 0.0
+    state[ST_ROLL_Z] = 0.0
+    state[ST_FLASH] = 0.0
+    snap_camera(mut state)
+}
+
+// Rebuilds the complete indexed 3D arena triangle mesh into `aux` and returns `[verts, indices]`.
+priv fn build_arena_mesh(
+    state: [f32],
+    mut aux: [f32],
+    mode: u32,
+    theme_light: bool,
+    mut counts: [u32],
+) {
+    counts[0] = 0u32
+    counts[1] = 0u32
+
+    let phase: f32 = state[ST_BUMPER_PHASE]
+    let flash: f32 = state[ST_FLASH]
+    let clear_t: f32 = state[ST_CLEAR_TIMER]
+    let celeb: f32 = if clear_t > 0.0 { 0.5 + 0.5 * std.f32.sin(clear_t * 18.0) } else { 0.0 }
+
+    // Theme-aware architectural palettes (high readability in both dark & light themes).
+    let deck_tr: f32 = if theme_light { 0.78 } else { 0.21 }
+    let deck_tg: f32 = if theme_light { 0.82 } else { 0.26 }
+    let deck_tb: f32 = if theme_light { 0.88 } else { 0.34 }
+    let deck_sr: f32 = if theme_light { 0.44 } else { 0.12 }
+    let deck_sg: f32 = if theme_light { 0.50 } else { 0.16 }
+    let deck_sb: f32 = if theme_light { 0.62 } else { 0.23 }
+
+    let trim_r: f32 = gw_abi.clamp_f32((if theme_light { 0.10 } else { 0.18 }) + celeb * 0.75, 0.0, 1.0)
+    let trim_g: f32 = gw_abi.clamp_f32((if theme_light { 0.52 } else { 0.78 }) + celeb * 0.18, 0.0, 1.0)
+    let trim_b: f32 = gw_abi.clamp_f32((if theme_light { 0.88 } else { 0.96 }) - celeb * 0.55, 0.0, 1.0)
+
+    let ramp_tr: f32 = if theme_light { 0.90 } else { 0.92 }
+    let ramp_tg: f32 = if theme_light { 0.58 } else { 0.66 }
+    let ramp_tb: f32 = if theme_light { 0.18 } else { 0.22 }
+    let ramp_sr: f32 = if theme_light { 0.62 } else { 0.48 }
+    let ramp_sg: f32 = if theme_light { 0.38 } else { 0.32 }
+    let ramp_sb: f32 = if theme_light { 0.14 } else { 0.12 }
+
+    let bump_br: f32 = if theme_light { 0.22 } else { 0.26 }
+    let bump_bg: f32 = if theme_light { 0.18 } else { 0.18 }
+    let bump_bb: f32 = if theme_light { 0.38 } else { 0.42 }
+    let bump_rr: f32 = if theme_light { 0.94 } else { 1.00 }
+    let bump_rg: f32 = if theme_light { 0.24 } else { 0.28 }
+    let bump_rb: f32 = if theme_light { 0.52 } else { 0.68 }
+
+    let orb_r: f32 = if theme_light { 0.96 } else { 0.28 }
+    let orb_g: f32 = if theme_light { 0.64 } else { 0.96 }
+    let orb_b: f32 = if theme_light { 0.06 } else { 0.88 }
+
+    if mode == 0u32 {
+        // Foundry Ring: raised square deck + under-apron + inlaid lane markers + curbs + 2 ramps.
+        push_box(mut aux, mut counts, -5.0, -0.45, -5.0, 5.0, 0.0, 5.0, deck_tr, deck_tg, deck_tb, deck_sr, deck_sg, deck_sb)
+        push_box(mut aux, mut counts, -4.45, -0.82, -4.45, 4.45, -0.45, 4.45, deck_sr, deck_sg, deck_sb, deck_sr * 0.72, deck_sg * 0.72, deck_sb * 0.76)
+        // Flush inlaid foundry lane stripes.
+        push_top_strip(mut aux, mut counts, -0.18, 0.18, -4.6, 4.6, 0.012, 0.012, trim_r, trim_g, trim_b)
+        push_top_strip(mut aux, mut counts, -4.4, 4.4, -0.16, 0.16, 0.012, 0.012, ramp_tr, ramp_tg, ramp_tb)
+        // Left & right guide curbs.
+        push_box(mut aux, mut counts, -4.96, 0.0, -4.5, -4.54, 0.36, 4.5, trim_r, trim_g, trim_b, deck_sr * 0.9, deck_sg * 0.9, deck_sb)
+        push_box(mut aux, mut counts, 4.54, 0.0, -4.5, 4.96, 0.36, 4.5, trim_r, trim_g, trim_b, deck_sr * 0.9, deck_sg * 0.9, deck_sb)
+        // Back corner curb stops leaving center abyss opening for risk/reward.
+        push_box(mut aux, mut counts, -4.96, 0.0, -4.96, -1.6, 0.36, -4.54, ramp_tr * 0.9, ramp_tg * 0.9, ramp_tb * 0.9, ramp_sr, ramp_sg, ramp_sb)
+        push_box(mut aux, mut counts, 1.6, 0.0, -4.96, 4.96, 0.36, -4.54, ramp_tr * 0.9, ramp_tg * 0.9, ramp_tb * 0.9, ramp_sr, ramp_sg, ramp_sb)
+        // 2 angled wedge ramps climbing toward -Z.
+        push_ramp_z(mut aux, mut counts, -3.9, -2.3, -1.4, 1.6, 0.0, 0.72, ramp_tr, ramp_tg, ramp_tb, ramp_sr, ramp_sg, ramp_sb)
+        push_ramp_z(mut aux, mut counts, 2.3, 3.9, -1.4, 1.6, 0.0, 0.72, ramp_tr, ramp_tg, ramp_tb, ramp_sr, ramp_sg, ramp_sb)
+    } else if mode == 1u32 {
+        // Pinball Gauntlet: long tilted chute runway + side guard rails + speed chevrons + end bounce pad.
+        let y_back: f32 = chute_y(-7.5)
+        let y_front: f32 = chute_y(4.5)
+        push_tilted_slab(mut aux, mut counts, -3.2, 3.2, -7.5, 4.5, y_back, y_front, 0.48, deck_tr, deck_tg, deck_tb, deck_sr, deck_sg, deck_sb)
+        // Center speed-line strip & flanking lane stripes.
+        push_top_strip(mut aux, mut counts, -0.14, 0.14, -7.0, 4.3, chute_y(-7.0) + 0.012, chute_y(4.3) + 0.012, ramp_tr, ramp_tg, ramp_tb)
+        push_top_strip(mut aux, mut counts, -2.65, -2.42, -7.2, 4.3, chute_y(-7.2) + 0.012, chute_y(4.3) + 0.012, trim_r, trim_g, trim_b)
+        push_top_strip(mut aux, mut counts, 2.42, 2.65, -7.2, 4.3, chute_y(-7.2) + 0.012, chute_y(4.3) + 0.012, trim_r, trim_g, trim_b)
+        // Left & right raised guard rails.
+        push_tilted_slab(mut aux, mut counts, -3.45, -2.98, -7.5, 4.5, y_back + 0.46, y_front + 0.46, 0.48, trim_r, trim_g, trim_b, deck_sr, deck_sg, deck_sb)
+        push_tilted_slab(mut aux, mut counts, 2.98, 3.45, -7.5, 4.5, y_back + 0.46, y_front + 0.46, 0.48, trim_r, trim_g, trim_b, deck_sr, deck_sg, deck_sb)
+        // Energized back end bounce pad wall.
+        push_box(mut aux, mut counts, -2.98, y_back - 0.02, -7.55, 2.98, y_back + 0.62, -7.05, bump_rr, bump_rg, bump_rb, ramp_tr, ramp_tg, ramp_tb)
+    } else {
+        // Sky Islands: 4 stepped floating decks with crystalline underside keels + accent trim strips.
+        // Island 0 (South Start): y = 0.0
+        push_box(mut aux, mut counts, -2.2, -0.55, 1.2, 2.2, 0.0, 4.6, deck_tr, deck_tg, deck_tb, deck_sr, deck_sg, deck_sb)
+        push_island_keel(mut aux, mut counts, -2.05, 2.05, 1.35, 4.45, -0.55, -2.15, trim_r * 0.72, trim_g * 0.78, trim_b * 0.90)
+        push_top_strip(mut aux, mut counts, -1.9, 1.9, 1.28, 1.48, 0.012, 0.012, trim_r, trim_g, trim_b)
+        // Island 1 (West Mid): y = 0.42
+        push_box(mut aux, mut counts, -4.5, -0.15, -2.5, -0.8, 0.42, 0.4, deck_tr * 1.04, deck_tg * 1.02, deck_tb, deck_sr, deck_sg, deck_sb)
+        push_island_keel(mut aux, mut counts, -4.35, -0.95, -2.35, 0.25, -0.15, -1.75, ramp_tr * 0.85, ramp_tg * 0.78, ramp_tb * 0.72)
+        push_top_strip(mut aux, mut counts, -4.25, -1.05, -2.42, -2.22, 0.432, 0.432, ramp_tr, ramp_tg, ramp_tb)
+        // Island 2 (East Mid): y = 0.42
+        push_box(mut aux, mut counts, 0.8, -0.15, -2.5, 4.5, 0.42, 0.4, deck_tr * 1.04, deck_tg * 1.02, deck_tb, deck_sr, deck_sg, deck_sb)
+        push_island_keel(mut aux, mut counts, 0.95, 4.35, -2.35, 0.25, -0.15, -1.75, ramp_tr * 0.85, ramp_tg * 0.78, ramp_tb * 0.72)
+        push_top_strip(mut aux, mut counts, 1.05, 4.25, -2.42, -2.22, 0.432, 0.432, ramp_tr, ramp_tg, ramp_tb)
+        // Island 3 (North Crown Citadel): y = 0.92
+        push_box(mut aux, mut counts, -2.4, 0.30, -6.6, 2.4, 0.92, -3.2, deck_tr * 1.08, deck_tg * 1.05, deck_tb * 1.02, deck_sr * 1.05, deck_sg, deck_sb * 1.1)
+        push_island_keel(mut aux, mut counts, -2.22, 2.22, -6.42, -3.38, 0.30, -1.55, bump_rr * 0.78, bump_rg * 0.78, bump_rb * 0.90)
+        push_top_strip(mut aux, mut counts, -2.15, 2.15, -3.46, -3.26, 0.932, 0.932, ramp_tr, ramp_tg, ramp_tb)
+    }
+
+    // Rotating octagonal bumpers.
+    let nb: u64 = bumper_count_for_mode(mode)
+    let bpos: [f32; 4] = [0.0; 4]
+    for i in 0..nb {
+        write_bumper(mode, i, mut bpos)
+        let dir: f32 = if (i & 1) == 0 { 1.0 } else { -1.0 }
+        push_bumper_prism(
+            mut aux, mut counts,
+            bpos[0], bpos[1], bpos[2], bpos[3], BUMPER_H,
+            phase * dir + i.to_f32() * 0.7, flash,
+            bump_br, bump_bg, bump_bb,
+            bump_rr, bump_rg, bump_rb,
+        )
+    }
+
+    // Floating crystal octahedron orbs (disappear when collected!).
+    let opos: [f32; 3] = [0.0; 3]
+    for i in 0..NUM_ORBS {
+        if state[ST_ORB_BASE + i] < 0.5 {
+            write_orb(mode, i, mut opos)
+            let fi: f32 = i.to_f32()
+            let bob: f32 = std.f32.sin(phase * 2.2 + fi * 0.85) * 0.11
+            let pulse_c: f32 = 0.85 + 0.15 * std.f32.sin(phase * 3.5 + fi)
+            push_orb_octa(
+                mut aux, mut counts,
+                opos[0], opos[1] + bob, opos[2],
+                ORB_R, phase * 1.4 + fi * 0.65,
+                orb_r * pulse_c, orb_g * pulse_c, orb_b * pulse_c,
+            )
+        }
+    }
+
+    // Contact shadow disc directly beneath the marble whenever above solid ground.
+    let mx: f32 = state[ST_MX]
+    let my: f32 = state[ST_MY]
+    let mz: f32 = state[ST_MZ]
+    let sup: [f32; 2] = [0.0; 2]
+    if query_support(mode, mx, mz, my, mut sup) != 0u32 && my >= sup[0] {
+        let alt: f32 = gw_abi.clamp_f32(my - sup[0] - MARBLE_R, 0.0, 2.5)
+        let srad: f32 = gw_abi.clamp_f32(MARBLE_R * (1.12 - alt * 0.24), 0.12, 0.34)
+        let sh_c: f32 = if theme_light { 0.18 + alt * 0.12 } else { 0.02 + alt * 0.03 }
+        push_shadow_disc(mut aux, mut counts, mx, sup[0] + 0.018, mz, srad, sh_c, sh_c * 1.05, sh_c * 1.2)
+    }
+
+    // High-contrast rolling player marble.
+    push_marble(mut aux, mut counts, mx, my, mz, MARBLE_R, state[ST_ROLL_X], state[ST_ROLL_Z], theme_light, flash * 0.6)
+}
+
+priv fn write_audio_hud_bus(
+    mut aux: [f32],
+    score: f32,
+    orbs_collected: u32,
+    combo: f32,
+    speed: f32,
+    grounded: f32,
+    snd_mask: u32,
+    snd_int: f32,
+    vert_count: u32,
+    tri_count: u32,
+    falls: f32,
+    stage_time: f32,
+) {
+    let b: u64 = gw_abi.ARENA_BUS_OFF
+    aux[b] = score
+    aux[b + 1] = orbs_collected.to_f32()
+    aux[b + 2] = NUM_ORBS.to_f32()
+    aux[b + 3] = combo
+    aux[b + 4] = speed
+    aux[b + 5] = grounded
+    aux[b + 6] = snd_mask.to_f32()
+    aux[b + 7] = gw_abi.clamp_f32(snd_int, 0.0, 1.0)
+    aux[b + 8] = vert_count.to_f32()
+    aux[b + 9] = tri_count.to_f32()
+    aux[b + 10] = falls
+    aux[b + 11] = stage_time
+}
+
+priv fn compute_state_hash(state: [f32], mode: u32, orb_mask: u32) -> u64 {
+    let h: u64 = gw_abi.FNV_OFFSET
+    h = gw_abi.fnv_mix(h, mode.to_u64())
+    h = gw_abi.fnv_mix(h, orb_mask.to_u64())
+    h = gw_abi.fnv_mix(h, std.f32.to_bits(state[ST_MX]).to_u64())
+    h = gw_abi.fnv_mix(h, std.f32.to_bits(state[ST_MY]).to_u64())
+    h = gw_abi.fnv_mix(h, std.f32.to_bits(state[ST_MZ]).to_u64())
+    h = gw_abi.fnv_mix(h, std.f32.to_bits(state[ST_VX]).to_u64())
+    h = gw_abi.fnv_mix(h, std.f32.to_bits(state[ST_VY]).to_u64())
+    h = gw_abi.fnv_mix(h, std.f32.to_bits(state[ST_VZ]).to_u64())
+    h = gw_abi.fnv_mix(h, std.f32.to_bits(state[ST_SCORE]).to_u64())
+    h = gw_abi.fnv_mix(h, std.f32.to_bits(state[ST_COMBO]).to_u64())
+    h = gw_abi.fnv_mix(h, std.f32.to_bits(state[ST_FALLS]).to_u64())
+    h = gw_abi.fnv_mix(h, std.f32.to_bits(state[ST_BUMPER_PHASE]).to_u64())
+    h
+}
+
+priv fn pack_uniforms(
+    state: [f32],
+    mut uniforms: [f32],
+    time: f32,
+    dt: f32,
+    aspect: f32,
+    px: f32,
+    py: f32,
+    pdown: u32,
+    mode: u32,
+    speed_pct: u32,
+    ticks: f32,
+    orbs_collected: u32,
+    grav: f32,
+    bounce: f32,
+    theme_light: u32,
+    gpu_compute: u32,
+    ring_slot: u32,
+) {
+    let orb_mask: u32 = state[ST_ORB_MASK].to_u32()
+    let hash: u64 = compute_state_hash(state, mode, orb_mask)
+    let hash_lo: u32 = (hash & 0xffff_ffffu64).to_u32()
+    let hash_hi: u32 = (hash >> 32u64).to_u32()
+
+    uniforms[0] = time
+    uniforms[1] = dt
+    uniforms[2] = aspect
+    uniforms[3] = px
+    uniforms[4] = py
+    uniforms[5] = if pdown != 0u32 { 1.0 } else { 0.0 }
+    uniforms[6] = mode.to_f32()
+    uniforms[7] = speed_pct.to_f32()
+    uniforms[8] = ticks
+    uniforms[9] = state[ST_SCORE]
+    uniforms[10] = orbs_collected.to_f32()
+    uniforms[11] = std.f32.from_bits(hash_lo)
+    uniforms[12] = std.f32.from_bits(hash_hi)
+    uniforms[13] = grav
+    uniforms[14] = bounce
+    uniforms[15] = if theme_light != 0u32 { 1.0 } else { 0.0 }
+    // Smooth follow camera contract: (cam_x, cam_y, cam_z, target_x, target_z).
+    uniforms[16] = state[ST_CAM_X]
+    uniforms[17] = state[ST_CAM_Y]
+    uniforms[18] = state[ST_CAM_Z]
+    uniforms[19] = state[ST_CAM_TX]
+    uniforms[20] = state[ST_CAM_TZ]
+    uniforms[21] = state[ST_COMBO]
+    uniforms[22] = if gpu_compute != 0u32 { 1.0 } else { 0.0 }
+    uniforms[23] = ring_slot.to_f32()
+}
+
+@export("cart_ctrl_len")
+pub fn cart_ctrl_len() -> u32 { gw_abi.CTRL_LEN.to_u32() }
+
+@export("cart_cmd_capacity")
+pub fn cart_cmd_capacity() -> u32 { gw_abi.CMD_BUF_LEN.to_u32() }
+
+@export("cart_desc")
+pub fn cart_desc(mut out: [u32]) -> u32 {
+    let meta_bytes: [u8] = META_JSON
+    let caps: u32 = gw_abi.CAP_GPU_COMPUTE
+        | gw_abi.CAP_CPU_FALLBACK
+        | gw_abi.CAP_INTERACTIVE_DRAG
+        | gw_abi.CAP_SEMANTIC_TREE
+        | gw_abi.CAP_INDEXED_MESH
+        | gw_abi.CAP_AUDIO_BUS
+        | gw_abi.CAP_KEYBOARD_INPUT
+    gw_abi.write_desc(
+        mut out,
+        CART_ID,
+        gw_abi.CART_KIND_INDEXED_MESH,
+        caps,
+        200u32,
+        200u32,
+        100u32,
+        100u32,
+        STATE_LEN.to_u32(),
+        STATE_LEN.to_u32(),
+        AUX_LEN.to_u32(),
+        AUX_LEN.to_u32(),
+        gw_abi.UNIFORM_LEN.to_u32(),
+        meta_bytes.len().to_u32(),
+    )
+}
+
+@export("cart_meta_json")
+pub fn cart_meta_json(mut out: [u8]) -> u32 {
+    gw_abi.copy_meta_json(META_JSON, mut out)
+}
+
+@export("cart_init")
+pub fn cart_init(
+    mut ctrl: [u32],
+    mut state: [f32],
+    mut aux: [f32],
+    mut uniforms: [f32],
+    count: u32,
+    seed: u32,
+    gpu_compute: u32,
+) -> u32 {
+    if !buffers_ok(ctrl, state, aux, uniforms) { return 0u32 }
+    let speed_pct: u32 = clamp_speed_pct(count)
+    for k in 0..STATE_LEN {
+        state[k] = 0.0
+    }
+    state[ST_SCORE] = 0.0
+    state[ST_FALLS] = 0.0
+    state[ST_CLEAR_COUNT] = 0.0
+    state[ST_SEED_LOW] = (seed & 0xFFFFu32).to_f32()
+    state[ST_GRAV_LAST] = 1.0
+    state[ST_BOUNCE_LAST] = 0.75
+    state[ST_SPEED_PCT] = speed_pct.to_f32()
+    reset_arena_for_mode(mut state, 0u32)
+
+    let counts: [u32; 2] = [0u32; 2]
+    build_arena_mesh(state, mut aux, 0u32, false, mut counts)
+    let vcount: u32 = counts[0]
+    let icount: u32 = counts[1]
+    let tcount: u32 = icount / 3u32
+    state[ST_VERT_COUNT] = vcount.to_f32()
+    state[ST_TRI_COUNT] = tcount.to_f32()
+
+    write_audio_hud_bus(mut aux, 0.0, 0u32, 1.0, 0.0, 0.0, 0u32, 0.0, vcount, tcount, 0.0, 0.0)
+    gw_abi.lifecycle_init(mut ctrl, speed_pct, gpu_compute)
+    pack_uniforms(state, mut uniforms, 0.0, 0.016, 1.6, 0.0, 0.0, 0u32, 0u32, speed_pct, 0.0, 0u32, 1.0, 0.75, 0u32, gpu_compute, 0u32)
+    speed_pct
+}
+
+// Jump Boost button / canvas click: launches marble upward with subtle forward push + SND_JUMP.
+@export("cart_action")
+pub fn cart_action(
+    mut ctrl: [u32],
+    mut state: [f32],
+    count: u32,
+    px: f32,
+    py: f32,
+    strength: f32,
+    radius: f32,
+    gpu_compute: u32,
+) -> u32 {
+    let _ = count
+    let _ = radius
+    let _ = gpu_compute
+    if ctrl.len() < gw_abi.CTRL_LEN || state.len() < STATE_LEN { return 0u32 }
+    let cstr: f32 = gw_abi.clamp_f32(gw_abi.safe_f32(strength, 1.0), 0.5, 2.0)
+    let boost_vy: f32 = JUMP_VEL * (1.05 + (cstr - 1.0) * 0.15)
+    if state[ST_VY] < boost_vy {
+        state[ST_VY] = boost_vy
+    }
+    let dir_x: f32 = gw_abi.clamp_f32(gw_abi.safe_f32(px, 0.0), -1.0, 1.0) * 2.2
+    let dir_z: f32 = -1.8 - gw_abi.clamp_f32(gw_abi.safe_f32(py, 0.0), -0.5, 1.0) * 1.4
+    state[ST_VX] = gw_abi.clamp_f32(state[ST_VX] + dir_x, -14.0, 14.0)
+    state[ST_VZ] = gw_abi.clamp_f32(state[ST_VZ] + dir_z, -14.0, 14.0)
+    state[ST_GROUNDED] = 0.0
+    state[ST_COYOTE] = 0.0
+    state[ST_JUMP_CD] = 0.14
+    state[ST_FLASH] = 0.55
+
+    let pending: u32 = state[ST_PENDING_SND].to_u32() | gw_abi.SND_JUMP
+    state[ST_PENDING_SND] = pending.to_f32()
+    if state[ST_PENDING_SND_INT] < 0.88 {
+        state[ST_PENDING_SND_INT] = 0.88
+    }
+    state[ST_LAST_SND_MASK] = pending.to_f32()
+    state[ST_LAST_SND_INT] = state[ST_PENDING_SND_INT]
+    1u32
+}
+
+@export("cart_retire_fence")
+pub fn cart_retire_fence(mut ctrl: [u32], epoch: u32, device_gen: u32, serial: u32) -> u32 {
+    gw_abi.lifecycle_retire_fence(mut ctrl, epoch, device_gen, serial)
+}
+
+@export("cart_device_lost")
+pub fn cart_device_lost(mut ctrl: [u32], new_device_gen: u32) -> u32 {
+    gw_abi.lifecycle_device_lost(mut ctrl, new_device_gen)
+}
+
+pub fn plan_frame_with_sink(
+    mut ctrl: [u32],
+    mut cmd: [u32],
+    mut state: [f32],
+    mut aux: [f32],
+    mut uniforms: [f32],
+    count: u32,
+    dt: f32,
+    aspect: f32,
+    px: f32,
+    py: f32,
+    pdown: u32,
+    mode: u32,
+    p0: f32,
+    p1: f32,
+    theme_light: u32,
+    gpu_compute: u32,
+) -> u32 needs { gw_abi.GpuSink } {
+    if cmd.len() < gw_abi.CMD_BUF_LEN || !buffers_ok(ctrl, state, aux, uniforms) { return 0u32 }
+
+    let slot: gw_abi.RingSlot = match gw_abi.lifecycle_acquire_slot(mut ctrl) {
+        Option.Some(s) => s
+        Option.None => { return 0u32 }
+    }
+    let slot_u32: u32 = slot.to_u64().to_u32()
+
+    let speed_pct: u32 = clamp_speed_pct(count)
+    let m: gw_abi.CartMode = gw_abi.normalize_mode(mode)
+    let m_u32: u32 = m.to_u64().to_u32()
+    let cdt: f32 = gw_abi.clamp_f32(gw_abi.safe_f32(dt, 0.016), 0.0001, 0.05)
+    let caspect: f32 = gw_abi.clamp_f32(gw_abi.safe_f32(aspect, 1.6), 0.25, 4.0)
+    let cpx: f32 = gw_abi.clamp_f32(gw_abi.safe_f32(px, 0.0), -caspect * 1.2, caspect * 1.2)
+    let cpy: f32 = gw_abi.clamp_f32(gw_abi.safe_f32(py, 0.0), -1.2, 1.2)
+    let grav_param: f32 = gw_abi.clamp_f32(gw_abi.safe_f32(p0, 1.0), 0.5, 2.0)
+    let bounce_param: f32 = gw_abi.clamp_f32(gw_abi.safe_f32(p1, 0.75), 0.2, 1.1)
+
+    // Reset orb mask, spawn, stage timer, and camera whenever switching arenas.
+    if std.f32.abs(state[ST_MODE_INIT] - m_u32.to_f32()) > 0.25 {
+        reset_arena_for_mode(mut state, m_u32)
+    }
+
+    let speed_mul: f32 = speed_pct.to_f32() / 100.0
+    let sim_dt: f32 = cdt * speed_mul
+    let sub_dt: f32 = sim_dt * 0.5
+    let grav: f32 = 14.0 * grav_param
+
+    // Pull in any sound events latched by `cart_action` between frames.
+    let snd_mask: u32 = state[ST_PENDING_SND].to_u32()
+    let snd_int: f32 = gw_abi.safe_f32(state[ST_PENDING_SND_INT], 0.0)
+    state[ST_PENDING_SND] = 0.0
+    state[ST_PENDING_SND_INT] = 0.0
+
+    // Timers.
+    state[ST_STAGE_TIME] = gw_abi.safe_f32(state[ST_STAGE_TIME], 0.0) + sim_dt
+    state[ST_BUMPER_PHASE] = state[ST_BUMPER_PHASE] + sim_dt * 1.65
+    if state[ST_BUMPER_PHASE] > std.f32.TAU * 100.0 {
+        state[ST_BUMPER_PHASE] -= std.f32.TAU * 100.0
+    }
+    state[ST_FLASH] = gw_abi.clamp_f32(state[ST_FLASH] - cdt * 3.8, 0.0, 1.0)
+    if state[ST_JUMP_CD] > 0.0 {
+        state[ST_JUMP_CD] = gw_abi.clamp_f32(state[ST_JUMP_CD] - cdt, 0.0, 1.0)
+    }
+    if state[ST_PAD_CD] > 0.0 {
+        state[ST_PAD_CD] = gw_abi.clamp_f32(state[ST_PAD_CD] - cdt, 0.0, 1.0)
+    }
+    if state[ST_BUMP_HIT_CD] > 0.0 {
+        state[ST_BUMP_HIT_CD] = gw_abi.clamp_f32(state[ST_BUMP_HIT_CD] - cdt, 0.0, 1.0)
+    }
+    if state[ST_COMBO_TIMER] > 0.0 {
+        state[ST_COMBO_TIMER] -= sim_dt
+        if state[ST_COMBO_TIMER] <= 0.0 {
+            state[ST_COMBO_TIMER] = 0.0
+            state[ST_COMBO] = 1.0
+        }
+    }
+    if state[ST_COMBO] < 1.0 { state[ST_COMBO] = 1.0 }
+    let clear_tick_active: bool = state[ST_CLEAR_TIMER] > 0.0
+
+    // Decode keyboard + pointer steering inputs.
+    let ix: f32 = 0.0
+    let iz: f32 = 0.0
+    if gw_abi.input_has(pdown, gw_abi.INPUT_KEY_LEFT) { ix -= 1.0 }
+    if gw_abi.input_has(pdown, gw_abi.INPUT_KEY_RIGHT) { ix += 1.0 }
+    if gw_abi.input_has(pdown, gw_abi.INPUT_KEY_UP) { iz -= 1.0 }
+    if gw_abi.input_has(pdown, gw_abi.INPUT_KEY_DOWN) { iz += 1.0 }
+
+    let key_mag2: f32 = ix * ix + iz * iz
+    if key_mag2 > 1.0 {
+        let inv_m: f32 = 1.0 / std.f32.sqrt(key_mag2)
+        ix *= inv_m
+        iz *= inv_m
+    } else if key_mag2 < 0.01 && gw_abi.input_has(pdown, gw_abi.INPUT_PTR_DOWN) {
+        ix = gw_abi.clamp_f32((cpx / caspect) * 1.15, -1.0, 1.0)
+        iz = gw_abi.clamp_f32(-cpy * 1.15, -1.0, 1.0)
+    }
+
+    let boost: f32 = if gw_abi.input_has(pdown, gw_abi.INPUT_KEY_BOOST) { 1.55 } else { 1.0 }
+    let want_jump: bool = gw_abi.input_has(pdown, gw_abi.INPUT_KEY_JUMP)
+
+    // Execute 2 deterministic physics sub-steps to prevent tunneling at high speed %.
+    let sup: [f32; 2] = [0.0; 2]
+    let bpos: [f32; 4] = [0.0; 4]
+    let opos: [f32; 3] = [0.0; 3]
+    let nb: u64 = bumper_count_for_mode(m_u32)
+
+    for _sub in 0..2 {
+        let mx: f32 = state[ST_MX]
+        let my: f32 = state[ST_MY]
+        let mz: f32 = state[ST_MZ]
+        let vx: f32 = state[ST_VX]
+        let vy: f32 = state[ST_VY]
+        let vz: f32 = state[ST_VZ]
+        let grounded: bool = state[ST_GROUNDED] > 0.5
+
+        // Jump with coyote time grace window.
+        if want_jump && state[ST_JUMP_CD] <= 0.0 && (grounded || state[ST_COYOTE] > 0.0) {
+            vy = JUMP_VEL
+            grounded = false
+            state[ST_GROUNDED] = 0.0
+            state[ST_COYOTE] = 0.0
+            state[ST_JUMP_CD] = 0.14
+            snd_mask = snd_mask | gw_abi.SND_JUMP
+            if snd_int < 0.78 { snd_int = 0.78 }
+        }
+
+        let accel: f32 = (if grounded { 19.0 } else { 11.0 }) * boost
+        vx += ix * accel * sub_dt
+        vz += iz * accel * sub_dt
+
+        // Gentle downhill pinball slope drift when grounded on tilted surfaces.
+        let has_sup_pre: bool = query_support(m_u32, mx, mz, my, mut sup) != 0u32
+        if m_u32 == 1u32 && grounded && has_sup_pre {
+            vz += grav * sup[1] * 0.65 * sub_dt
+        }
+
+        let drag: f32 = if grounded {
+            1.0 - gw_abi.clamp_f32(2.6 * sub_dt, 0.0, 0.30)
+        } else {
+            1.0 - gw_abi.clamp_f32(0.45 * sub_dt, 0.0, 0.15)
+        }
+        vx *= drag
+        vz *= drag
+        vy -= grav * sub_dt
+
+        // Cap horizontal velocity so controls remain crisp and stable.
+        let max_h: f32 = if boost > 1.2 { 15.5 } else { 13.5 }
+        let hmag: f32 = std.f32.sqrt(vx * vx + vz * vz)
+        if hmag > max_h {
+            let hs: f32 = max_h / hmag
+            vx *= hs
+            vz *= hs
+        }
+
+        mx += vx * sub_dt
+        my += vy * sub_dt
+        mz += vz * sub_dt
+
+        // Roll visual rotation tracks horizontal travel distance.
+        state[ST_ROLL_X] += (vz * sub_dt) / MARBLE_R
+        state[ST_ROLL_Z] -= (vx * sub_dt) / MARBLE_R
+        if hmag > 0.05 {
+            state[ST_YAW] = state[ST_YAW] + hmag * sub_dt * 0.25
+        }
+
+        // Mode-specific walls, curbs, and bounce pads.
+        if m_u32 == 0u32 {
+            // Left & right guide curbs along z in [-4.5, 4.5].
+            if my < 0.72 && mz >= -4.5 && mz <= 4.5 {
+                if mx < -4.54 + MARBLE_R && mx > -5.1 {
+                    mx = -4.54 + MARBLE_R
+                    if vx < 0.0 { vx = -vx * bounce_param * 0.65 }
+                } else if mx > 4.54 - MARBLE_R && mx < 5.1 {
+                    mx = 4.54 - MARBLE_R
+                    if vx > 0.0 { vx = -vx * bounce_param * 0.65 }
+                }
+            }
+            // Back left/right curb stops leaving center gap open.
+            if my < 0.72 && (mx < -1.6 || mx > 1.6) && mz < -4.54 + MARBLE_R && mz > -5.1 {
+                mz = -4.54 + MARBLE_R
+                if vz < 0.0 { vz = -vz * bounce_param * 0.65 }
+            }
+            // Ramp steep back wall and vertical side walls guard when beneath ramp surface.
+            let in_ramp_x: bool = (mx >= -3.9 && mx <= -2.3) || (mx >= 2.3 && mx <= 3.9)
+            if in_ramp_x && my - MARBLE_R < 0.42 && mz < -1.4 && mz > -1.4 - MARBLE_R && vz > 0.0 {
+                mz = -1.4 - MARBLE_R
+                vz = -vz * bounce_param * 0.55
+            }
+            if mz >= -1.4 && mz <= 1.6 {
+                let ry_side: f32 = ((1.6 - mz) / 3.0) * 0.72
+                if my - MARBLE_R < ry_side - 0.25 {
+                    if mx < -2.3 + MARBLE_R && mx > -3.1 {
+                        mx = -2.3 + MARBLE_R
+                        if vx < 0.0 { vx = -vx * bounce_param * 0.6 }
+                    } else if mx > -3.9 - MARBLE_R && mx <= -3.1 {
+                        mx = -3.9 - MARBLE_R
+                        if vx > 0.0 { vx = -vx * bounce_param * 0.6 }
+                    } else if mx > 2.3 - MARBLE_R && mx < 3.1 {
+                        mx = 2.3 - MARBLE_R
+                        if vx < 0.0 { vx = -vx * bounce_param * 0.6 }
+                    } else if mx < 3.9 + MARBLE_R && mx >= 3.1 {
+                        mx = 3.9 + MARBLE_R
+                        if vx > 0.0 { vx = -vx * bounce_param * 0.6 }
+                    }
+                }
+            }
+        } else if m_u32 == 1u32 {
+            // Side guard rails.
+            let floor_y: f32 = chute_y(mz)
+            if my < floor_y + 0.95 && mz >= -7.5 && mz <= 4.5 {
+                if mx < -2.98 + MARBLE_R {
+                    mx = -2.98 + MARBLE_R
+                    if vx < 0.0 { vx = -vx * bounce_param * 0.75 }
+                } else if mx > 2.98 - MARBLE_R {
+                    mx = 2.98 - MARBLE_R
+                    if vx > 0.0 { vx = -vx * bounce_param * 0.75 }
+                }
+            }
+            // Energized back end bounce pad at z = -7.05.
+            if mz < -7.05 + MARBLE_R && mz > -7.8 && my < floor_y + 1.05 {
+                mz = -7.05 + MARBLE_R
+                let kick: f32 = std.f32.abs(vz) * bounce_param * 1.15
+                vz = if kick > 5.4 { kick } else { 5.4 }
+                if state[ST_PAD_CD] <= 0.0 {
+                    state[ST_PAD_CD] = 0.22
+                    state[ST_SCORE] += 25.0 * state[ST_COMBO]
+                    state[ST_COMBO_TIMER] = COMBO_DECAY_S
+                    state[ST_FLASH] = 0.85
+                    snd_mask = snd_mask | gw_abi.SND_BUMP
+                    if snd_int < 0.85 { snd_int = 0.85 }
+                }
+            }
+        }
+
+        // Ground & ramp support resolution.
+        let now_grounded: bool = false
+        if query_support(m_u32, mx, mz, my, mut sup) != 0u32 {
+            let sy: f32 = sup[0]
+            if my - MARBLE_R <= sy + 0.04 && my - MARBLE_R >= sy - 0.56 && vy <= 0.8 {
+                my = sy + MARBLE_R
+                if vy < -2.8 {
+                    let bvy: f32 = -vy * bounce_param * 0.30
+                    vy = if bvy > 2.1 { 2.1 } else { bvy }
+                } else {
+                    vy = 0.0
+                }
+                now_grounded = true
+            }
+        }
+        if now_grounded {
+            state[ST_GROUNDED] = 1.0
+            state[ST_COYOTE] = COYOTE_MAX
+        } else {
+            state[ST_GROUNDED] = 0.0
+            state[ST_COYOTE] = gw_abi.clamp_f32(state[ST_COYOTE] - sub_dt, 0.0, COYOTE_MAX)
+        }
+
+        // Circle-vs-circle XZ bumper collisions.
+        for i in 0..nb {
+            write_bumper(m_u32, i, mut bpos)
+            let bby: f32 = bpos[1]
+            if my - MARBLE_R < bby + BUMPER_H && my + MARBLE_R > bby {
+                let dx: f32 = mx - bpos[0]
+                let dz: f32 = mz - bpos[2]
+                let d2: f32 = dx * dx + dz * dz
+                let min_r: f32 = bpos[3] + MARBLE_R
+                if d2 < min_r * min_r {
+                    let dist: f32 = std.f32.sqrt(d2)
+                    let nx: f32 = if dist > 0.0001 { dx / dist } else { 0.0 }
+                    let nz: f32 = if dist > 0.0001 { dz / dist } else { 1.0 }
+                    mx = bpos[0] + nx * (min_r + 0.015)
+                    mz = bpos[2] + nz * (min_r + 0.015)
+                    let vn: f32 = vx * nx + vz * nz
+                    let imp: f32 = (if vn < 0.0 { -vn } else { 0.0 }) * (1.0 + bounce_param)
+                    let min_imp: f32 = 2.4 + 4.4 * bounce_param
+                    if imp < min_imp { imp = min_imp }
+                    vx += nx * imp
+                    vz += nz * imp
+                    if vy < 1.4 { vy = 1.4 }
+                    if state[ST_BUMP_HIT_CD] <= 0.0 {
+                        state[ST_BUMP_HIT_CD] = 0.12
+                        state[ST_SCORE] += 25.0 * state[ST_COMBO]
+                        state[ST_COMBO_TIMER] = COMBO_DECAY_S
+                        state[ST_FLASH] = 1.0
+                        snd_mask = snd_mask | gw_abi.SND_BUMP
+                        let bi: f32 = gw_abi.clamp_f32(imp / 8.5, 0.48, 1.0)
+                        if snd_int < bi { snd_int = bi }
+                    }
+                }
+            }
+        }
+
+        // Floating orb pickups.
+        let pick_r: f32 = MARBLE_R + ORB_PICKUP_R
+        let pick_r2: f32 = pick_r * pick_r
+        for i in 0..NUM_ORBS {
+            if state[ST_ORB_BASE + i] < 0.5 {
+                write_orb(m_u32, i, mut opos)
+                let bob: f32 = std.f32.sin(state[ST_BUMPER_PHASE] * 2.2 + i.to_f32() * 0.85) * 0.11
+                let dx: f32 = mx - opos[0]
+                let dy: f32 = my - (opos[1] + bob)
+                let dz: f32 = mz - opos[2]
+                if dx * dx + dy * dy + dz * dz <= pick_r2 {
+                    state[ST_ORB_BASE + i] = 1.0
+                    let got: u32 = sync_orb_mask(mut state)
+                    state[ST_SCORE] += 100.0 * state[ST_COMBO]
+                    state[ST_COMBO] = gw_abi.clamp_f32(state[ST_COMBO] + 1.0, 1.0, MAX_COMBO)
+                    state[ST_COMBO_TIMER] = COMBO_DECAY_S
+                    state[ST_FLASH] = 0.78
+                    snd_mask = snd_mask | gw_abi.SND_ORB
+                    if snd_int < 0.86 { snd_int = 0.86 }
+                    if got == NUM_ORBS.to_u32() {
+                        state[ST_SCORE] += 500.0
+                        state[ST_CLEAR_COUNT] += 1.0
+                        state[ST_CLEAR_TIMER] = CLEAR_PAUSE_S
+                        snd_mask = snd_mask | gw_abi.SND_STAGE_CLEAR
+                        snd_int = 1.0
+                    }
+                }
+            }
+        }
+
+        // Fall respawn.
+        if my < FALL_Y {
+            state[ST_FALLS] += 1.0
+            state[ST_COMBO] = 1.0
+            state[ST_COMBO_TIMER] = 0.0
+            respawn_marble(mut state, m_u32)
+            snd_mask = snd_mask | gw_abi.SND_FALL
+            snd_int = 0.95
+            break
+        } else {
+            state[ST_MX] = gw_abi.safe_f32(mx, 0.0)
+            state[ST_MY] = gw_abi.safe_f32(my, 0.9)
+            state[ST_MZ] = gw_abi.safe_f32(mz, 2.2)
+            state[ST_VX] = gw_abi.safe_f32(vx, 0.0)
+            state[ST_VY] = gw_abi.safe_f32(vy, 0.0)
+            state[ST_VZ] = gw_abi.safe_f32(vz, 0.0)
+        }
+    }
+
+    if clear_tick_active {
+        state[ST_CLEAR_TIMER] -= sim_dt
+        if state[ST_CLEAR_TIMER] <= 0.0 {
+            state[ST_CLEAR_TIMER] = 0.0
+            clear_all_orbs(mut state)
+        }
+    }
+
+    // Track previous inputs & parameter telemetry.
+    state[ST_PREV_PDOWN] = pdown.to_f32()
+    state[ST_PREV_PX] = cpx
+    state[ST_PREV_PY] = cpy
+    state[ST_LAST_SND_MASK] = snd_mask.to_f32()
+    state[ST_LAST_SND_INT] = snd_int
+    state[ST_GRAV_LAST] = grav_param
+    state[ST_BOUNCE_LAST] = bounce_param
+    state[ST_SPEED_PCT] = speed_pct.to_f32()
+
+    let speed_now: f32 = std.f32.sqrt(
+        state[ST_VX] * state[ST_VX] + state[ST_VY] * state[ST_VY] + state[ST_VZ] * state[ST_VZ],
+    )
+    state[ST_SPEED_LAST] = speed_now
+
+    // Smooth elevated follow camera.
+    let alpha: f32 = gw_abi.clamp_f32(7.5 * cdt, 0.08, 0.45)
+    let want_tx: f32 = state[ST_MX] * 0.55
+    let want_tz: f32 = state[ST_MZ] * 0.60 - 0.65
+    let want_cx: f32 = state[ST_MX] * 0.65
+    let want_cy: f32 = gw_abi.clamp_f32(3.85 + (if state[ST_MY] > 0.0 { state[ST_MY] } else { 0.0 }) * 0.65, 3.8, 4.95)
+    let want_cz: f32 = state[ST_MZ] + 6.5
+    state[ST_CAM_TX] += (want_tx - state[ST_CAM_TX]) * alpha
+    state[ST_CAM_TZ] += (want_tz - state[ST_CAM_TZ]) * alpha
+    state[ST_CAM_X] += (want_cx - state[ST_CAM_X]) * alpha
+    state[ST_CAM_Y] += (want_cy - state[ST_CAM_Y]) * alpha
+    state[ST_CAM_Z] += (want_cz - state[ST_CAM_Z]) * alpha
+
+    // Build fresh indexed triangle mesh directly into `aux`.
+    let counts: [u32; 2] = [0u32; 2]
+    build_arena_mesh(state, mut aux, m_u32, theme_light != 0u32, mut counts)
+    let vert_count: u32 = counts[0]
+    let index_count: u32 = counts[1]
+    let tri_count: u32 = index_count / 3u32
+    state[ST_VERT_COUNT] = vert_count.to_f32()
+    state[ST_TRI_COUNT] = tri_count.to_f32()
+
+    let orbs_collected: u32 = sync_orb_mask(mut state)
+    write_audio_hud_bus(
+        mut aux,
+        state[ST_SCORE],
+        orbs_collected,
+        state[ST_COMBO],
+        speed_now,
+        state[ST_GROUNDED],
+        snd_mask,
+        snd_int,
+        vert_count,
+        tri_count,
+        state[ST_FALLS],
+        state[ST_STAGE_TIME],
+    )
+
+    let time: f32 = gw_abi.safe_f32(uniforms[0], 0.0) + sim_dt
+    let ticks: f32 = gw_abi.safe_f32(uniforms[8], 0.0) + 1.0
+    let epoch: u32 = ctrl[gw_abi.CTRL_EPOCH]
+    let dev_gen: u32 = ctrl[gw_abi.CTRL_DEVICE_GEN]
+    let serial: u32 = ctrl[gw_abi.CTRL_NEXT_SERIAL]
+    let res_gen: u32 = ctrl[gw_abi.CTRL_RES_GEN]
+    let ring_off: u32 = slot_u32 * gw_abi.align_up_u32(gw_abi.UNIFORM_BYTES, gw_abi.RING_SLOT_ALIGN)
+
+    pack_uniforms(
+        state, mut uniforms, time, cdt, caspect, cpx, cpy,
+        pdown, m_u32, speed_pct, ticks, orbs_collected,
+        grav_param, bounce_param, theme_light, gpu_compute, slot_u32,
+    )
+
+    let clear_r: u32 = std.f32.to_bits(if theme_light != 0u32 { 0.945 } else { 0.032 })
+    let clear_g: u32 = std.f32.to_bits(if theme_light != 0u32 { 0.955 } else { 0.042 })
+    let clear_b: u32 = std.f32.to_bits(if theme_light != 0u32 { 0.972 } else { 0.068 })
+    let clear_a: u32 = std.f32.to_bits(1.0)
+
+    let vert_bytes: u32 = vert_count * VERT_BYTES
+    let idx_bytes: u32 = index_count * 4u32
+    let upload_bytes: u32 = gw_abi.UNIFORM_BYTES + vert_bytes + idx_bytes
+
+    let cc: u32 = 0u32
+    cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_BEGIN_FRAME, epoch, dev_gen, serial, slot_u32, ring_off, 0u32, 0u32)
+    cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_UPLOAD_BUFFER, gw_abi.BUF_UNIFORM_RING, ring_off, gw_abi.SRC_UNIFORMS, 0u32, gw_abi.UNIFORM_BYTES, 0u32, 0u32)
+
+    if ctrl[gw_abi.CTRL_RETIRED_PENDING] != 0u32 {
+        cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_RETIRE_RESOURCE, ctrl[gw_abi.CTRL_RETIRED_RES_GEN], 0u32, 0u32, 0u32, 0u32, 0u32, 0u32)
+        ctrl[gw_abi.CTRL_RETIRED_PENDING] = 0u32
+    }
+    ctrl[gw_abi.CTRL_GPU_DIRTY] = 0u32
+
+    cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_UPLOAD_BUFFER, gw_abi.BUF_MESH_VERTS, 0u32, gw_abi.SRC_AUX, 0u32, vert_bytes, 0u32, 0u32)
+    cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_UPLOAD_BUFFER, gw_abi.BUF_MESH_INDICES, 0u32, gw_abi.SRC_AUX, INDICES_BYTE_OFF, idx_bytes, 0u32, 0u32)
+    cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_BEGIN_RENDER_PASS, clear_r, clear_g, clear_b, clear_a, 0u32, 0u32, 0u32)
+    cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_DRAW_INDEXED, gw_abi.PIPE_RENDER_INDEXED_MESH, vert_count, index_count, ring_off, theme_light, m_u32, 0u32)
+    cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_END_RENDER_PASS, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32)
+    cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_SUBMIT_FENCE, epoch, dev_gen, serial, slot_u32, res_gen, 0u32, 0u32)
+
+    gw_abi.lifecycle_commit_slot(mut ctrl, slot, serial)
+    ctrl[gw_abi.CTRL_LAST_CMDS] = cc
+    ctrl[gw_abi.CTRL_LAST_UPLOAD] = upload_bytes
+    gw_abi.GpuSink.finish(mut cmd, cc, upload_bytes, slot, serial, ctrl[gw_abi.CTRL_IN_FLIGHT], 0u32)
+    cc
+}
+
+@export("cart_plan_frame")
+pub fn cart_plan_frame(
+    mut ctrl: [u32],
+    mut cmd: [u32],
+    mut state: [f32],
+    mut aux: [f32],
+    mut uniforms: [f32],
+    count: u32,
+    dt: f32,
+    aspect: f32,
+    px: f32,
+    py: f32,
+    pdown: u32,
+    mode: u32,
+    p0: f32,
+    p1: f32,
+    theme_light: u32,
+    gpu_compute: u32,
+) -> u32 {
+    provide { gw_abi.GpuSink.CmdStream } {
+        plan_frame_with_sink(
+            mut ctrl, mut cmd, mut state, mut aux, mut uniforms,
+            count, dt, aspect, px, py, pdown, mode, p0, p1, theme_light, gpu_compute,
+        )
+    }
+}
+
+pub fn semantic_json_with_sink(
+    ctrl: [u32],
+    state: [f32],
+    aux: [f32],
+    uniforms: [f32],
+    mut out: [u8],
+) -> u32 needs { gw_abi.SceneSink } {
+    if !buffers_ok(ctrl, state, aux, uniforms) || out.len() == 0 {
+        return 0u32
+    }
+    let mode_v: u32 = gw_abi.clamp_f32(gw_abi.safe_f32(uniforms[6], 0.0), 0.0, 2.0).to_u32()
+    let hash_lo: u32 = std.f32.to_bits(uniforms[11])
+    let hash_hi: u32 = std.f32.to_bits(uniforms[12])
+    let score_v: u32 = gw_abi.clamp_f32(gw_abi.safe_f32(state[ST_SCORE], 0.0), 0.0, 2147483648.0).to_u32()
+    let orbs_v: u32 = gw_abi.clamp_f32(gw_abi.safe_f32(aux[gw_abi.ARENA_BUS_OFF + 1], 0.0), 0.0, 8.0).to_u32()
+    let combo_v: u32 = gw_abi.clamp_f32(gw_abi.safe_f32(state[ST_COMBO], 1.0), 1.0, 8.0).to_u32()
+    let falls_v: u32 = gw_abi.clamp_f32(gw_abi.safe_f32(state[ST_FALLS], 0.0), 0.0, 2147483648.0).to_u32()
+    let verts_v: u32 = gw_abi.clamp_f32(gw_abi.safe_f32(state[ST_VERT_COUNT], 0.0), 0.0, 65535.0).to_u32()
+    let tris_v: u32 = gw_abi.clamp_f32(gw_abi.safe_f32(state[ST_TRI_COUNT], 0.0), 0.0, 65535.0).to_u32()
+    let grounded_v: bool = state[ST_GROUNDED] > 0.5
+    let speed_v: f32 = gw_abi.safe_f32(state[ST_SPEED_LAST], 0.0)
+    let stage_time_v: f32 = gw_abi.safe_f32(state[ST_STAGE_TIME], 0.0)
+
+    let p: u32 = gw_abi.SceneSink.begin_doc(mut out, 0u32)
+    p = gw_abi.SceneSink.field_str(mut out, p, "cartridge", "marble_arena", true)
+    p = gw_abi.SceneSink.field_u32(mut out, p, "kind", gw_abi.CART_KIND_INDEXED_MESH, true)
+    p = gw_abi.SceneSink.field_u32(mut out, p, "mode", mode_v, true)
+    p = gw_abi.SceneSink.field_hex64(mut out, p, "state_hash", hash_lo, hash_hi, true)
+    p = gw_abi.SceneSink.field_u32(mut out, p, "score", score_v, true)
+    p = gw_abi.SceneSink.field_u32(mut out, p, "orbs", orbs_v, true)
+    p = gw_abi.SceneSink.field_u32(mut out, p, "orbs_total", NUM_ORBS.to_u32(), true)
+    p = gw_abi.SceneSink.field_u32(mut out, p, "combo", combo_v, true)
+    p = gw_abi.SceneSink.field_u32(mut out, p, "falls", falls_v, true)
+    p = gw_abi.SceneSink.field_u32(mut out, p, "verts", verts_v, true)
+    p = gw_abi.SceneSink.field_u32(mut out, p, "tris", tris_v, true)
+    p = gw_abi.SceneSink.field_bool(mut out, p, "grounded", grounded_v, true)
+    p = gw_abi.SceneSink.field_f32_2dp(mut out, p, "speed", speed_v, true)
+    p = gw_abi.SceneSink.field_f32_2dp(mut out, p, "stage_time_s", stage_time_v, false)
+    gw_abi.SceneSink.end_doc(mut out, p)
+}
+
+@export("cart_semantic_json")
+pub fn cart_semantic_json(
+    ctrl: [u32],
+    state: [f32],
+    aux: [f32],
+    uniforms: [f32],
+    mut out: [u8],
+) -> u32 {
+    provide { gw_abi.SceneSink.JsonWriter } {
+        semantic_json_with_sink(ctrl, state, aux, uniforms, mut out)
+    }
+}
+
+@export("cart_root")
+pub fn root(flag: u32) -> u32 {
+    if flag == ROOT_MAGIC {
+        let desc: [u32; 16] = [0u32; 16]
+        let meta: [u8; 512] = [0u8; 512]
+        let sem: [u8; 512] = [0u8; 512]
+        let ctrl: [u32; 64] = [0u32; 64]
+        let cmd: [u32; 256] = [0u32; 256]
+        let st: [f32; 64] = [0.0; 64]
+        let aux: [f32; 16] = [0.0; 16]
+        let uni: [f32; 24] = [0.0; 24]
+        let _ = cart_ctrl_len()
+        let _ = cart_cmd_capacity()
+        let _ = cart_desc(mut desc)
+        let _ = cart_meta_json(mut meta)
+        let _ = cart_init(mut ctrl, mut st, mut aux, mut uni, 100u32, 1u32, 0u32)
+        let _ = cart_action(mut ctrl, mut st, 100u32, 0.0, 0.0, 1.0, 0.5, 0u32)
+        let _ = cart_plan_frame(mut ctrl, mut cmd, mut st, mut aux, mut uni, 100u32, 0.016, 1.6, 0.0, 0.0, 0u32, 0u32, 1.0, 0.75, 0u32, 0u32)
+        let _ = cart_semantic_json(ctrl, st, aux, uni, mut sem)
+        let ep: u32 = ctrl[gw_abi.CTRL_EPOCH]
+        let dg: u32 = ctrl[gw_abi.CTRL_DEVICE_GEN]
+        let _ = cart_retire_fence(mut ctrl, ep, dg, 1u32)
+        let _ = cart_device_lost(mut ctrl, 2u32)
+    }
+    ROOT_MAGIC
+}

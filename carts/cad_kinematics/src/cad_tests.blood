@@ -52,7 +52,7 @@ test "cad v3 descriptor, capabilities, meta json, and ProgressInt refinement" {
     assert cart_desc(mut desc) == 16u32
     assert desc[0] == gw_abi.ABI_MAGIC
     assert desc[1] == gw_abi.ABI_VERSION
-    assert desc[1] == 3u32
+    assert desc[1] == 4u32
     assert desc[2] == 4u32
     assert desc[3] == gw_abi.CART_KIND_CAD_RIG
     let want_caps: u32 = gw_abi.CAP_GPU_COMPUTE

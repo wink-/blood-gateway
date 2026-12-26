@@ -30,15 +30,17 @@ priv fn starts_with(buf: [u8], len: u32, prefix: str) -> bool {
     true
 }
 
-test "shader_forge descriptor reports ABI v3 custom shader capabilities and metadata" {
+test "shader_forge descriptor reports ABI v4 custom shader + compute capabilities and metadata" {
     let desc: [u32; 16] = [0u32; 16]
     let dlen: u32 = cart_desc(mut desc)
     assert dlen == 16u32
+    assert desc[0] == 0x4757_5634u32
     assert desc[0] == gw_abi.ABI_MAGIC
-    assert desc[1] == 3u32
+    assert desc[1] == 4u32
+    assert desc[1] == gw_abi.ABI_VERSION
     assert desc[2] == CART_ID
     assert desc[3] == gw_abi.CART_KIND_CUSTOM_SHADER
-    let want_caps: u32 = gw_abi.CAP_GPU_COMPUTE | gw_abi.CAP_CPU_FALLBACK | gw_abi.CAP_INTERACTIVE_DRAG | gw_abi.CAP_CUSTOM_SHADER | gw_abi.CAP_SEMANTIC_TREE
+    let want_caps: u32 = gw_abi.CAP_GPU_COMPUTE | gw_abi.CAP_CPU_FALLBACK | gw_abi.CAP_INTERACTIVE_DRAG | gw_abi.CAP_CUSTOM_SHADER | gw_abi.CAP_SEMANTIC_TREE | gw_abi.CAP_CUSTOM_COMPUTE
     assert desc[4] == want_caps
     assert desc[14] > 0u32 && desc[14] <= 512u32
 
@@ -51,16 +53,16 @@ test "shader_forge descriptor reports ABI v3 custom shader capabilities and meta
     assert contains_sub(meta, mlen, "Plasma Vortex")
 }
 
-test "cart_shader_wgsl enforces contract and contains valid WGSL entry points" {
+test "cart_shader_wgsl enforces contract and contains valid WGSL entry points with @binding(2)" {
     let empty: [u8; 0] = []
     let wlen: u32 = cart_shader_wgsl(gw_abi.PIPE_RENDER_CUSTOM_FS, mut empty)
-    assert wlen > 500u32 && wlen <= 4096u32
+    assert wlen > 500u32 && wlen <= 8192u32
     assert cart_shader_wgsl(99u32, mut empty) == 0u32
 
     let small: [u8; 16] = [0u8; 16]
     assert cart_shader_wgsl(gw_abi.PIPE_RENDER_CUSTOM_FS, mut small) == 0u32
 
-    let buf: [u8; 4096] = [0u8; 4096]
+    let buf: [u8; 8192] = [0u8; 8192]
     let copied: u32 = cart_shader_wgsl(gw_abi.PIPE_RENDER_CUSTOM_FS, mut buf)
     assert copied == wlen
     assert contains_sub(buf, copied, "@vertex")
@@ -69,6 +71,32 @@ test "cart_shader_wgsl enforces contract and contains valid WGSL entry points" {
     assert contains_sub(buf, copied, "fs_main")
     assert contains_sub(buf, copied, "FrameUniforms")
     assert contains_sub(buf, copied, "array<vec4f>")
+    assert contains_sub(buf, copied, "@binding(2)")
+    assert contains_sub(buf, copied, "computeField")
+}
+
+test "cart_compute_wgsl enforces two-call contract and emits 64x64 ping-pong kernel" {
+    let empty: [u8; 0] = []
+    let clen: u32 = cart_compute_wgsl(gw_abi.PIPE_CUSTOM_COMPUTE, mut empty)
+    assert clen > 200u32 && clen <= 4096u32
+    assert cart_compute_wgsl(gw_abi.PIPE_RENDER_CUSTOM_FS, mut empty) == 0u32
+    assert cart_compute_wgsl(99u32, mut empty) == 0u32
+
+    let small: [u8; 16] = [0u8; 16]
+    assert cart_compute_wgsl(gw_abi.PIPE_CUSTOM_COMPUTE, mut small) == 0u32
+
+    let buf: [u8; 4096] = [0u8; 4096]
+    let copied: u32 = cart_compute_wgsl(gw_abi.PIPE_CUSTOM_COMPUTE, mut buf)
+    assert copied == clen
+    assert contains_sub(buf, copied, "@compute")
+    assert contains_sub(buf, copied, "@workgroup_size(8,8)")
+    assert contains_sub(buf, copied, "cs_main")
+    assert contains_sub(buf, copied, "@binding(0)")
+    assert contains_sub(buf, copied, "@binding(1)")
+    assert contains_sub(buf, copied, "@binding(2)")
+    assert contains_sub(buf, copied, "fieldSrc")
+    assert contains_sub(buf, copied, "fieldDst")
+    assert contains_sub(buf, copied, "if(gid.x>=64u||gid.y>=64u){return;}")
 }
 
 test "cart_shader_glsl starts with #version 300 es at byte 0 and declares uniforms" {
@@ -88,30 +116,47 @@ test "cart_shader_glsl starts with #version 300 es at byte 0 and declares unifor
     assert contains_sub(buf, copied, "uScene[16]")
     assert contains_sub(buf, copied, "outColor")
     assert contains_sub(buf, copied, "uniform float uAspect;")
+    assert !contains_sub(buf, copied, "computeField")
 }
 
-test "plan_frame_with_sink passes StrictCheck and emits PIPE_RENDER_CUSTOM_FS" {
+test "plan_frame_with_sink passes StrictCheck and dispatches PIPE_CUSTOM_COMPUTE when gpu_compute=1" {
     let ctrl: [u32; 64] = [0u32; 64]
     let cmd: [u32; 256] = [0u32; 256]
     let st: [f32; 64] = [0.0; 64]
     let aux: [f32; 64] = [0.0; 64]
     let uni: [f32; 24] = [0.0; 24]
     assert cart_init(mut ctrl, mut st, mut aux, mut uni, 48u32, 7u32, 1u32) == 48u32
+    let ep: u32 = ctrl[gw_abi.CTRL_EPOCH]
 
     provide { gw_abi.GpuSink.CmdStream, gw_abi.GpuSink.StrictCheck } {
         let cc: u32 = plan_frame_with_sink(
             mut ctrl, mut cmd, mut st, mut aux, mut uni,
             48u32, 0.016, 1.6, 0.1, -0.1, 0u32, 1u32, 0.65, 0.85, 0u32, 1u32,
         )
-        assert cc == 7u32
+        assert cc == 8u32
         assert cmd[0] == gw_abi.CMD_MAGIC
         assert cmd[2] == cc
         assert cmd[3] == gw_abi.UNIFORM_BYTES + AUX_BYTES
+        assert cmd[7] == 1u32
+        assert ctrl[gw_abi.CTRL_PING_PONG] == 1u32
 
+        let dispatch_idx: u64 = 99
+        let begin_rp_idx: u64 = 99
         let found_draw: bool = false
         for i in 0..cc.to_u64() {
             let b: u64 = gw_abi.CMD_HDR_LEN + i * gw_abi.CMD_STRIDE
-            if cmd[b] == gw_abi.CMD_DRAW_FULLSCREEN {
+            if cmd[b] == gw_abi.CMD_DISPATCH_COMPUTE {
+                assert cmd[b + 1] == gw_abi.PIPE_CUSTOM_COMPUTE
+                assert cmd[b + 2] == 8u32
+                assert cmd[b + 3] == 8u32
+                assert cmd[b + 4] == 1u32
+                assert cmd[b + 5] == 0u32
+                assert cmd[b + 6] == 0u32
+                assert cmd[b + 7] == 0u32
+                dispatch_idx = i
+            } else if cmd[b] == gw_abi.CMD_BEGIN_RENDER_PASS {
+                begin_rp_idx = i
+            } else if cmd[b] == gw_abi.CMD_DRAW_FULLSCREEN {
                 assert cmd[b + 1] == gw_abi.PIPE_RENDER_CUSTOM_FS
                 assert cmd[b + 3] == 3u32
                 assert cmd[b + 4] == 1u32
@@ -120,7 +165,34 @@ test "plan_frame_with_sink passes StrictCheck and emits PIPE_RENDER_CUSTOM_FS" {
                 found_draw = true
             }
         }
+        assert dispatch_idx < begin_rp_idx && begin_rp_idx < cc.to_u64()
         assert found_draw
+
+        // Second GPU frame flips ping_pong to 1 and uses ring slot 1 (offset 256).
+        let cc2: u32 = plan_frame_with_sink(
+            mut ctrl, mut cmd, mut st, mut aux, mut uni,
+            48u32, 0.016, 1.6, 0.1, -0.1, 0u32, 1u32, 0.65, 0.85, 0u32, 1u32,
+        )
+        assert cc2 == 8u32
+        assert cmd[7] == 1u32
+        assert ctrl[gw_abi.CTRL_PING_PONG] == 0u32
+        let bd: u64 = gw_abi.CMD_HDR_LEN + dispatch_idx * gw_abi.CMD_STRIDE
+        assert cmd[bd] == gw_abi.CMD_DISPATCH_COMPUTE
+        assert cmd[bd + 5] == 1u32
+        assert cmd[bd + 6] == 256u32
+
+        // CPU/WebGL2 mode (gpu_compute=0) skips CMD_DISPATCH_COMPUTE and reports compute_passes=0.
+        let cc3: u32 = plan_frame_with_sink(
+            mut ctrl, mut cmd, mut st, mut aux, mut uni,
+            48u32, 0.016, 1.6, 0.1, -0.1, 0u32, 1u32, 0.65, 0.85, 0u32, 0u32,
+        )
+        assert cc3 == 7u32
+        assert cmd[7] == 0u32
+        for i in 0..cc3.to_u64() {
+            let b: u64 = gw_abi.CMD_HDR_LEN + i * gw_abi.CMD_STRIDE
+            assert cmd[b] != gw_abi.CMD_DISPATCH_COMPUTE
+        }
+        assert cart_retire_fence(mut ctrl, ep, 1u32, 1u32) == 1u32
     }
 }
 
@@ -143,6 +215,7 @@ test "semantic_json_with_sink passes StrictSemantic and latches overflow to 0" {
         assert contains_sub(out, n, "\"kind\":5")
         assert contains_sub(out, n, "\"mode\":\"Plasma Vortex\"")
         assert contains_sub(out, n, "\"state_hash\":\"0x")
+        assert contains_sub(out, n, "\"compute_wgsl_bytes\":")
         assert contains_sub(out, n, "\"attractors\":8")
     }
 

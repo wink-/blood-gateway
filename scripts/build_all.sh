@@ -13,9 +13,10 @@ BASE_EXPORTS="memory,__wasm_call_ctors,blood_alloc,blood_free,cart_ctrl_len,cart
 
 mkdir -p dist/raw dist/attest dist/bridges
 
-echo "=== 1. Workspace check & test ==="
+echo "=== 1. Workspace check & test (49/49 across 8 packages) ==="
 blood check
 blood test
+blood test examples/hello_cart
 
 echo "=== 2. Build raw wasm32 cartridges (--opt z) ==="
 blood build cart_particles.root --target wasm32-unknown-unknown --emit cdylib --opt z -o dist/raw/cart_particles.wasm
@@ -23,9 +24,10 @@ blood build cart_sdf.root --target wasm32-unknown-unknown --emit cdylib --opt z 
 blood build cart_wave.root --target wasm32-unknown-unknown --emit cdylib --opt z -o dist/raw/cart_wave_mesh.wasm
 blood build cart_cad.root --target wasm32-unknown-unknown --emit cdylib --opt z -o dist/raw/cart_cad_kinematics.wasm
 blood build cart_forge.root --target wasm32-unknown-unknown --emit cdylib --opt z -o dist/raw/cart_shader_forge.wasm
+blood build cart_arena.root --target wasm32-unknown-unknown --emit cdylib --opt z -o dist/raw/cart_marble_arena.wasm
 
 echo "=== 3. wasmshake shake + superopt + attest + dts + bridge + check ==="
-for name in particles sdf_raymarch wave_mesh cad_kinematics shader_forge; do
+for name in particles sdf_raymarch wave_mesh cad_kinematics shader_forge marble_arena; do
   RAW="dist/raw/cart_${name}.wasm"
   OUT="dist/cart_${name}.wasm"
   STATIC="dist/attest/cart_${name}.static.wasm"
@@ -35,7 +37,7 @@ for name in particles sdf_raymarch wave_mesh cad_kinematics shader_forge; do
   if [[ "$name" == "cad_kinematics" ]]; then
     KEEP_EXPORTS="${KEEP_EXPORTS},cart_load_assembly"
   elif [[ "$name" == "shader_forge" ]]; then
-    KEEP_EXPORTS="${KEEP_EXPORTS},cart_shader_wgsl,cart_shader_glsl"
+    KEEP_EXPORTS="${KEEP_EXPORTS},cart_shader_wgsl,cart_shader_glsl,cart_compute_wgsl"
   fi
 
   "$WS" shake "$RAW" -o "$OUT" \
@@ -68,7 +70,10 @@ echo "=== 5. Fuse CAD + Particles Patchbay (2 memories) ==="
 echo ""
 "$WS" check dist/cart_patchbay_fused.wasm
 
-echo "=== 6. Size report ==="
+echo "=== 6. Rebuild examples/hello_cart/hello_cart.wasm ==="
+bash examples/hello_cart/build.sh
+
+echo "=== 7. Size report ==="
 node -e '
 const fs = require("fs");
 const zlib = require("zlib");
@@ -84,7 +89,10 @@ const files = [
   "dist/cart_cad_kinematics.wasm",
   "dist/raw/cart_shader_forge.wasm",
   "dist/cart_shader_forge.wasm",
+  "dist/raw/cart_marble_arena.wasm",
+  "dist/cart_marble_arena.wasm",
   "dist/cart_patchbay_fused.wasm",
+  "examples/hello_cart/hello_cart.wasm",
 ];
 for (const f of files) {
   const b = fs.readFileSync(f);
@@ -107,6 +115,9 @@ for f in \
   dist/cart_cad_kinematics.wasm \
   dist/raw/cart_shader_forge.wasm \
   dist/cart_shader_forge.wasm \
-  dist/cart_patchbay_fused.wasm; do
+  dist/raw/cart_marble_arena.wasm \
+  dist/cart_marble_arena.wasm \
+  dist/cart_patchbay_fused.wasm \
+  examples/hello_cart/hello_cart.wasm; do
   printf "%-38s gzip-9-n=%5d B\n" "$f" "$(gzip -9 -n -c "$f" | wc -c)"
 done

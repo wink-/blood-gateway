@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <link rel="icon" href="data:," />
-  <title>Blood Gateway v4 — Zero-Import wasm32 + WebGPU/WebGL2 Cartridges</title>
+  <title>Blood Gateway v5 — Zero-Import wasm32 + WebGPU/WebGL2 Cartridges</title>
   <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
   <style>
     button[aria-pressed="true"] {
@@ -54,8 +54,8 @@
   <div class="max-w-6xl mx-auto space-y-2.5 min-w-0">
     <header class="flex flex-wrap items-start justify-between gap-2 min-w-0">
       <div class="min-w-0">
-        <h1 class="text-lg font-bold tracking-tight text-[var(--foreground)] leading-snug">Blood Gateway v4</h1>
-        <p id="gw-tagline" class="text-xs text-[var(--muted-foreground)] mt-0.5">ABI v2/v3 zero-import cartridges · Live WGSL/GLSL Editor · Time-Travel Scrubber · 32B Lockstep Mirror · Patchbay</p>
+        <h1 class="text-lg font-bold tracking-tight text-[var(--foreground)] leading-snug">Blood Gateway v5</h1>
+        <p id="gw-tagline" class="text-xs text-[var(--muted-foreground)] mt-0.5">ABI v2/v3/v4 zero-import cartridges · Marble Arena 3D · Custom Compute · Time-Travel · 32B Lockstep &amp; Live Rooms</p>
       </div>
       <div class="flex flex-wrap items-center gap-1.5">
         <span id="gw-active-cart" class="text-xs font-mono px-2.5 py-1 rounded-full border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] whitespace-nowrap">Loading…</span>
@@ -72,11 +72,12 @@
         <button type="button" data-cart="wave_mesh" aria-pressed="false" class="text-xs px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] cursor-pointer shrink-0 transition">Wave PDE Terrain</button>
         <button type="button" data-cart="cad_kinematics" aria-pressed="false" class="text-xs px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] cursor-pointer shrink-0 transition">CAD Motion Lab</button>
         <button type="button" data-cart="shader_forge" aria-pressed="false" class="text-xs px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] cursor-pointer shrink-0 transition">Shader Forge</button>
+        <button type="button" data-cart="marble_arena" aria-pressed="false" class="text-xs px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] cursor-pointer shrink-0 transition">Marble Arena</button>
       </div>
       <div class="flex flex-wrap items-center gap-1.5 shrink-0">
         <button type="button" id="gw-patchbay-toggle" aria-pressed="false" class="text-xs px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] cursor-pointer whitespace-nowrap transition">Patchbay: CAD → Sparks</button>
         <span id="gw-patchbay-mode" class="text-xs font-mono px-2 py-1 rounded-full border border-[var(--card-border)] bg-[var(--background)] text-[var(--muted-foreground)] whitespace-nowrap">Off</span>
-        <button type="button" id="gw-audio-toggle" aria-pressed="false" class="text-xs px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] cursor-pointer whitespace-nowrap transition">Clank Audio: Off</button>
+        <button type="button" id="gw-audio-toggle" aria-pressed="false" class="text-xs px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] cursor-pointer whitespace-nowrap transition">Audio: Off</button>
         <button type="button" id="gw-ls-toggle" aria-pressed="false" aria-expanded="false" class="text-xs px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] cursor-pointer whitespace-nowrap transition">Lockstep Peer: Off</button>
       </div>
     </section>
@@ -88,7 +89,7 @@
         <span id="gw-replay-status" class="text-xs font-mono px-2 py-1 rounded-full border border-[var(--card-border)] bg-[var(--background)] text-[var(--muted-foreground)] whitespace-nowrap">Idle</span>
       </div>
       <div class="flex flex-wrap items-center gap-1.5">
-        <button type="button" id="gw-share-url" class="text-xs px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] cursor-pointer whitespace-nowrap">Share #gw4 URL</button>
+        <button type="button" id="gw-share-url" class="text-xs px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] cursor-pointer whitespace-nowrap">Share #gw5 URL</button>
         <span id="gw-share-status" class="text-xs font-mono px-2 py-1 rounded-full border border-[var(--card-border)] bg-[var(--background)] text-[var(--muted-foreground)] whitespace-nowrap">Ready</span>
         <label class="text-xs px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] cursor-pointer whitespace-nowrap inline-flex items-center gap-1">
           Load Custom .wasm
@@ -98,6 +99,18 @@
     </section>
 
     <div id="gw-error" role="alert" class="hidden text-xs font-mono px-3 py-2 rounded-xl border border-[var(--error)] bg-[var(--card)] text-[var(--error)] break-words"></div>
+
+    <div id="gw-arena-bar" class="hidden">
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-2.5 grid grid-cols-2 sm:grid-cols-5 gap-2 items-center" aria-live="polite">
+        <div class="min-w-0"><div class="text-xs text-[var(--muted-foreground)]">Arena Score</div><div id="gw-arena-score" class="text-xs font-mono tabular-nums text-[var(--foreground)] mt-0.5 truncate">0</div></div>
+        <div class="min-w-0"><div class="text-xs text-[var(--muted-foreground)]">Orbs</div><div id="gw-arena-orbs" class="text-xs font-mono tabular-nums text-[var(--foreground)] mt-0.5 truncate">0 / 0</div></div>
+        <div class="min-w-0"><div class="text-xs text-[var(--muted-foreground)]">Combo</div><div id="gw-arena-combo" class="text-xs font-mono tabular-nums text-[var(--foreground)] mt-0.5 truncate">0x</div></div>
+        <div class="min-w-0"><div class="text-xs text-[var(--muted-foreground)]">Indexed Mesh</div><div id="gw-arena-mesh" class="text-xs font-mono tabular-nums text-[var(--foreground)] mt-0.5 truncate">0 v / 0 t</div></div>
+        <div class="flex items-center justify-start sm:justify-end">
+          <button type="button" id="gw-export-stl" class="text-xs px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] cursor-pointer whitespace-nowrap">Export .STL</button>
+        </div>
+      </div>
+    </div>
 
     <div id="gw-patchbay-bar" class="hidden">
       <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-2.5 grid grid-cols-2 sm:grid-cols-4 gap-2" aria-live="polite">
@@ -157,7 +170,7 @@
     </div>
 
     <div class="relative w-full h-[340px] sm:h-[420px] rounded-xl overflow-hidden border border-[var(--border)] bg-[var(--card)]">
-      <canvas id="gw-canvas" aria-label="Interactive Blood Gateway v4 canvas. Click or drag to interact." class="w-full h-full block cursor-crosshair touch-none"></canvas>
+      <canvas id="gw-canvas" aria-label="Interactive Blood Gateway v5 canvas. Drag or use WASD/Arrows, Space to jump, Shift to boost." class="w-full h-full block cursor-crosshair touch-none"></canvas>
     </div>
 
     <section id="gw-timetravel-bar" class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-2 sm:px-3 sm:py-2 flex flex-wrap items-center justify-between gap-2 min-w-0" aria-label="Instant save-state time-travel scrubber">
@@ -249,6 +262,20 @@
             </div>
           </div>
           <div class="space-y-2 min-w-0">
+            <div class="rounded-lg border border-[var(--border)] bg-[var(--background)] p-2 space-y-1.5">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="text-xs text-[var(--muted-foreground)]">Cloudflare Durable Object Live Room (WebSocket 32B Relay)</span>
+                <span id="gw-room-status" class="text-xs font-mono px-2 py-0.5 rounded-full border border-[var(--card-border)] bg-[var(--card)] text-[var(--muted-foreground)] whitespace-nowrap">Offline</span>
+              </div>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <input id="gw-room-url" type="url" value="https://blood-gateway-relay.winkky.workers.dev" aria-label="Relay worker URL" class="flex-1 min-w-[180px] text-xs font-mono px-2 py-1 rounded-lg border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)]" />
+                <input id="gw-room-code" type="text" placeholder="ROOM42" aria-label="Room code" class="w-28 text-xs font-mono uppercase px-2 py-1 rounded-lg border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)]" />
+              </div>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <button type="button" id="gw-room-connect" class="text-xs px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] cursor-pointer whitespace-nowrap">Join Room</button>
+                <button type="button" id="gw-room-share" class="text-xs px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] cursor-pointer whitespace-nowrap">Copy Room Link</button>
+              </div>
+            </div>
             <div class="flex flex-wrap items-center justify-between gap-2">
               <span class="text-xs text-[var(--muted-foreground)]">Serverless WebRTC DataChannel (manual SDP exchange)</span>
               <span id="gw-rtc-status" class="text-xs font-mono px-2 py-0.5 rounded-full border border-[var(--card-border)] bg-[var(--background)] text-[var(--muted-foreground)] whitespace-nowrap">Idle</span>
@@ -267,7 +294,7 @@
     <div id="gw-shader-drawer" class="hidden">
       <section class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3 space-y-2.5">
         <div class="flex flex-wrap items-center justify-between gap-2">
-          <strong class="text-xs font-semibold text-[var(--foreground)]">Live WGSL / GLSL Shader Editor &amp; Hot-Swap</strong>
+          <strong class="text-xs font-semibold text-[var(--foreground)]">Live WGSL / GLSL / Compute Shader Editor &amp; Hot-Swap</strong>
           <span id="gw-shader-status" class="text-xs font-mono px-2 py-0.5 rounded-full border border-[var(--card-border)] bg-[var(--background)] text-[var(--muted-foreground)] whitespace-nowrap">Ready</span>
         </div>
         <div class="flex flex-wrap items-center gap-1.5">
@@ -275,9 +302,9 @@
           <button type="button" id="gw-shader-reset" class="text-xs px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] cursor-pointer whitespace-nowrap">Reset to WASM Source</button>
           <button type="button" id="gw-shader-fx-crt" class="text-xs px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] cursor-pointer whitespace-nowrap">Inject CRT + Pulse FX</button>
           <button type="button" id="gw-shader-fx-invert" class="text-xs px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] cursor-pointer whitespace-nowrap">Inject Neon Invert FX</button>
-          <span class="text-xs text-[var(--muted-foreground)]">Read via cart_shader_wgsl(100) / cart_shader_glsl(100); keeps last working pipeline on syntax error</span>
+          <span class="text-xs text-[var(--muted-foreground)]">Read via cart_shader_wgsl(100) / cart_shader_glsl(100) / cart_compute_wgsl(101); keeps last working pipeline on syntax error</span>
         </div>
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-2.5">
           <div class="space-y-1.5 min-w-0">
             <div class="flex items-center justify-between gap-2">
               <span class="text-xs text-[var(--muted-foreground)]">WGSL (WebGPU)</span>
@@ -291,6 +318,13 @@
               <span id="gw-shader-glsl-size" class="text-xs font-mono px-2 py-0.5 rounded-full border border-[var(--card-border)] bg-[var(--background)] text-[var(--foreground)]">0 B</span>
             </div>
             <textarea id="gw-shader-glsl" spellcheck="false" aria-label="Live GLSL ES 3.00 fragment shader source" class="w-full min-h-[210px] p-2.5 rounded-lg border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] font-mono text-xs leading-relaxed resize-y"></textarea>
+          </div>
+          <div class="space-y-1.5 min-w-0">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs text-[var(--muted-foreground)]">Compute WGSL (PIPE_CUSTOM_COMPUTE=101)</span>
+              <span id="gw-shader-compute-size" class="text-xs font-mono px-2 py-0.5 rounded-full border border-[var(--card-border)] bg-[var(--background)] text-[var(--foreground)]">0 B</span>
+            </div>
+            <textarea id="gw-shader-compute" spellcheck="false" aria-label="Live custom WebGPU compute shader source" class="w-full min-h-[210px] p-2.5 rounded-lg border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] font-mono text-xs leading-relaxed resize-y"></textarea>
           </div>
         </div>
       </section>
@@ -309,19 +343,22 @@
     <div id="gw-live-announce" class="sr-only" aria-live="polite"></div>
   </div>
   <script type="module">
-// Gateway v4 browser host: generic hot-swappable Blood WASM cartridge executor.
-// Supports ABI v2 & v3 cartridges (Particle Field, 3D SDF Raymarcher, Wave PDE Terrain,
-// CAD Motion Lab, Shader Forge, or user-uploaded custom .wasm cartridges), live editable
-// WGSL/GLSL custom shader hot-swap with last-good-pipeline preservation, instant save-state
+// Gateway v5 browser host: generic hot-swappable Blood WASM cartridge executor.
+// Supports ABI v2, v3 & v4 cartridges (Particle Field, 3D SDF Raymarcher, Wave PDE Terrain,
+// CAD Motion Lab, Shader Forge w/ Custom WebGPU Compute, Marble Arena w/ Indexed 3D Mesh +
+// Keyboard + Audio + STL Export, or user-uploaded custom .wasm cartridges), live editable
+// WGSL/GLSL/Compute shader hot-swap with last-good-pipeline preservation, instant save-state
 // time-travel scrubber & branch forking, 32-byte lockstep peer mirror (isolated 2nd WASM
-// instance + BroadcastChannel + serverless WebRTC DataChannel), modular CAD->Sparks Patchbay,
-// CAD JSON Assembly Forge + 101-sample clickable timeline, Semantic/A11y/AI scene tree,
-// and compressed URL #gw4= state sharing (backward-compatible reading #gw3=).
+// instance + BroadcastChannel + serverless WebRTC DataChannel + Cloudflare DO Live Room WS),
+// modular CAD->Sparks Patchbay, CAD JSON Assembly Forge + 101-sample clickable timeline,
+// Semantic/A11y/AI scene tree, and compressed URL #gw5= state sharing (#gw4=/#gw3= compat).
 
 const ABI_MAGIC_V2 = 0x47575632;
 const ABI_VERSION_V2 = 2;
 const ABI_MAGIC_V3 = 0x47575633;
 const ABI_VERSION_V3 = 3;
+const ABI_MAGIC_V4 = 0x47575634;
+const ABI_VERSION_V4 = 4;
 
 const MAX_GPU_ENTITIES = 65536;
 const MAX_CPU_ENTITIES = 4096;
@@ -332,6 +369,20 @@ const RING_SLOTS = 3;
 const RING_SLOT_ALIGN = 256;
 const RING_BUF_BYTES = RING_SLOTS * RING_SLOT_ALIGN;
 const MAX_AUX_BYTES = 65536; // 64*64*4 floats (16,384 floats)
+const MESH_VERT_STRIDE_FLOATS = 9; // [px, py, pz, nx, ny, nz, r, g, b]
+const MESH_VERT_STRIDE_BYTES = MESH_VERT_STRIDE_FLOATS * 4; // 36 B/vert
+const MESH_MAX_VERT_FLOATS = 16384; // 1820 verts max, 65536 B
+const MESH_MAX_VERT_BYTES = MESH_MAX_VERT_FLOATS * 4;
+const MESH_INDEX_BYTE_OFF = 65536; // float index 16384
+const MESH_MAX_INDICES = 6144; // 24576 B
+const MESH_MAX_INDEX_BYTES = MESH_MAX_INDICES * 4;
+const CUSTOM_STORAGE_BYTES = 65536; // 4096 vec4f
+const ARENA_BUS_OFF = 24000;
+const SND_BUMP = 1;
+const SND_ORB = 2;
+const SND_JUMP = 4;
+const SND_FALL = 8;
+const SND_STAGE_CLEAR = 16;
 const CMD_HDR_LEN = 8;
 const CMD_STRIDE = 8;
 const GRID_CELLS = 256;
@@ -345,14 +396,17 @@ const CAD_SWEEP_STEP = 270;
 const CAD_OVERLAY_CPU_CAP = 512;
 const CAD_OVERLAY_GPU_CAP = 4096;
 const CLANK_THROTTLE_MS = 160;
-const HASH_PREFIX = '#gw4=';
-const LEGACY_HASH_PREFIX = '#gw3=';
+const HASH_PREFIX = '#gw5=';
+const LEGACY_HASH_PREFIX_V4 = '#gw4=';
+const LEGACY_HASH_PREFIX_V3 = '#gw3=';
 const MAX_SNAPS = 120;
 const MAX_SNAP_BYTES = 12 * 1024 * 1024;
 const LOCKSTEP_MAGIC = 0x4757;
 const LOCKSTEP_PACKET_BYTES = 32;
 const LOCKSTEP_JITTER_TICKS = 3;
-const LOCKSTEP_CHANNEL_NAME = 'blood-gateway-v4';
+const LOCKSTEP_CHANNEL_NAME = 'blood-gateway-v5';
+const DEFAULT_RELAY_URL = 'https://blood-gateway-relay.winkky.workers.dev';
+const ROOM_CODE_RE = /^[A-Z0-9_-]{3,24}$/;
 const CUSTOM_GLSL_CACHE_LIMIT = 12;
 
 const CMD_BEGIN_FRAME = 1;
@@ -364,12 +418,17 @@ const CMD_END_RENDER_PASS = 6;
 const CMD_SUBMIT_FENCE = 7;
 const CMD_RETIRE_RESOURCE = 8;
 const CMD_DRAW_FULLSCREEN = 9;
+const CMD_DRAW_INDEXED = 10;
 
 const BUF_UNIFORM_RING = 1;
 const BUF_SIM_A = 2;
 const BUF_SIM_B = 3;
 const BUF_INST_CPU = 4;
 const BUF_SCENE_AUX = 5;
+const BUF_MESH_VERTS = 6;
+const BUF_MESH_INDICES = 7;
+const BUF_CUSTOM_STORAGE_A = 8;
+const BUF_CUSTOM_STORAGE_B = 9;
 
 const SRC_UNIFORMS = 1;
 const SRC_AUX = 2;
@@ -383,13 +442,16 @@ const PIPE_RENDER_CPU = 20;
 const PIPE_RENDER_SDF = 30;
 const PIPE_RENDER_WAVE_MESH = 40;
 const PIPE_RENDER_CAD_RIG = 50;
+const PIPE_RENDER_INDEXED_MESH = 60;
 const PIPE_RENDER_CUSTOM_FS = 100;
+const PIPE_CUSTOM_COMPUTE = 101;
 
 export const CART_KIND_PARTICLES = 1;
 export const CART_KIND_SDF = 2;
 export const CART_KIND_WAVE_MESH = 3;
 export const CART_KIND_CAD_RIG = 4;
 export const CART_KIND_CUSTOM_SHADER = 5;
+export const CART_KIND_INDEXED_MESH = 6;
 
 export const CAP_GPU_COMPUTE = 1;
 export const CAP_CPU_FALLBACK = 2;
@@ -399,6 +461,18 @@ export const CAP_SEMANTIC_TREE = 16;
 export const CAP_PATCH_PRODUCER = 32;
 export const CAP_PATCH_CONSUMER = 64;
 export const CAP_DYNAMIC_ASSEMBLY = 128;
+export const CAP_CUSTOM_COMPUTE = 256;
+export const CAP_INDEXED_MESH = 512;
+export const CAP_AUDIO_BUS = 1024;
+export const CAP_KEYBOARD_INPUT = 2048;
+
+export const INPUT_PTR_DOWN = 1;
+export const INPUT_KEY_UP = 2;
+export const INPUT_KEY_DOWN = 4;
+export const INPUT_KEY_LEFT = 8;
+export const INPUT_KEY_RIGHT = 16;
+export const INPUT_KEY_JUMP = 32;
+export const INPUT_KEY_BOOST = 64;
 
 const BUF_NAMES = {
   1: 'UNIFORM_RING',
@@ -406,6 +480,10 @@ const BUF_NAMES = {
   3: 'SIM_B',
   4: 'INST_CPU',
   5: 'SCENE_AUX',
+  6: 'MESH_VERTS',
+  7: 'MESH_INDICES',
+  8: 'CUSTOM_STORAGE_A',
+  9: 'CUSTOM_STORAGE_B',
 };
 const PIPE_NAMES = {
   1: 'GRID_CLEAR',
@@ -417,7 +495,9 @@ const PIPE_NAMES = {
   30: 'RENDER_SDF',
   40: 'RENDER_WAVE_MESH',
   50: 'RENDER_CAD_RIG',
+  60: 'RENDER_INDEXED_MESH',
   100: 'RENDER_CUSTOM_FS',
+  101: 'CUSTOM_COMPUTE',
 };
 
 const REQUIRED_EXPORTS = [
@@ -431,6 +511,7 @@ const OPTIONAL_EXPORTS = [
   'cart_semantic_json',
   'cart_shader_wgsl',
   'cart_shader_glsl',
+  'cart_compute_wgsl',
   'cart_load_assembly',
 ];
 
@@ -1258,6 +1339,79 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
 }
 `;
 
+const WGSL_INDEXED_MESH = /* wgsl */ `
+struct FrameUniforms {
+  meta0: vec4f, meta1: vec4f, meta2: vec4f,
+  meta3: vec4f, meta4: vec4f, meta5: vec4f,
+};
+@group(0) @binding(0) var<uniform> frame: FrameUniforms;
+struct VsIn {
+  @location(0) pos: vec3f,
+  @location(1) norm: vec3f,
+  @location(2) col: vec3f,
+};
+struct VsOut {
+  @builtin(position) pos: vec4f,
+  @location(0) norm: vec3f,
+  @location(1) col: vec3f,
+  @location(2) worldPos: vec3f,
+  @location(3) camDist: f32,
+};
+@vertex
+fn vs_main(in: VsIn) -> VsOut {
+  let eye = frame.meta4.xyz;
+  let target = vec3f(frame.meta4.w, 0.35, frame.meta5.x);
+  let fwdRaw = target - eye;
+  let fwd = select(vec3f(0.0, 0.0, -1.0), normalize(fwdRaw), length(fwdRaw) > 1e-4);
+  let rRaw = cross(fwd, vec3f(0.0, 1.0, 0.0));
+  let right = select(vec3f(1.0, 0.0, 0.0), normalize(rRaw), length(rRaw) > 1e-4);
+  let up = cross(right, fwd);
+  let rel = in.pos - eye;
+  let cx = dot(rel, right);
+  let cy = dot(rel, up);
+  let cz = dot(rel, fwd);
+  let aspect = max(frame.meta0.z, 0.25);
+  let fovScale = 2.144507;
+  let nearZ = 0.2;
+  let farZ = 80.0;
+  let clipZ = (cz - nearZ) * (farZ / (farZ - nearZ));
+  var out: VsOut;
+  out.pos = vec4f((cx * fovScale) / aspect, cy * fovScale, clipZ, cz);
+  out.norm = in.norm;
+  out.col = in.col;
+  out.worldPos = in.pos;
+  out.camDist = length(rel);
+  return out;
+}
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4f {
+  let light = frame.meta3.w > 0.5;
+  let nl = length(in.norm);
+  var n = select(vec3f(0.0, 1.0, 0.0), in.norm / nl, nl > 1e-4);
+  let vRaw = frame.meta4.xyz - in.worldPos;
+  let v = select(vec3f(0.0, 1.0, 0.0), normalize(vRaw), length(vRaw) > 1e-4);
+  if (dot(n, v) < 0.0) { n = -n; }
+  let sun = normalize(vec3f(0.55, 0.85, 0.42));
+  let fill = normalize(vec3f(-0.65, 0.35, -0.55));
+  let ndl = max(dot(n, sun), 0.0);
+  let ndf = max(dot(n, fill), 0.0);
+  let hemiLow = select(vec3f(0.11, 0.14, 0.22), vec3f(0.56, 0.58, 0.64), light);
+  let hemiHigh = select(vec3f(0.32, 0.46, 0.72), vec3f(0.88, 0.94, 1.0), light);
+  let hemi = mix(hemiLow, hemiHigh, n.y * 0.5 + 0.5);
+  let h = normalize(sun + v);
+  let spec = pow(max(dot(n, h), 0.0), 40.0);
+  let rim = pow(1.0 - max(dot(n, v), 0.0), 3.0);
+  let rimTint = select(vec3f(0.36, 0.68, 1.0), vec3f(0.95, 0.98, 1.0), light);
+  var lit = in.col * (hemi * select(0.46, 0.62, light) + ndl * vec3f(1.0, 0.97, 0.92) * 0.88 + ndf * vec3f(0.52, 0.70, 1.0) * 0.32);
+  lit += vec3f(1.0, 0.98, 0.94) * spec * 0.36 + rimTint * rim * select(0.34, 0.16, light);
+  let peak = max(in.col.r, max(in.col.g, in.col.b));
+  if (peak > 0.92) { lit += in.col * 0.24; }
+  let fog = clamp((in.camDist - 14.0) / 38.0, 0.0, 0.72);
+  let fogCol = select(vec3f(0.05, 0.08, 0.15), vec3f(0.88, 0.92, 0.96), light);
+  return vec4f(clamp(mix(lit, fogCol, fog), vec3f(0.0), vec3f(1.0)), 1.0);
+}
+`;
+
 // ---------------------------------------------------------------------------
 // GLSL ES 3.00 Shaders (WebGL2 fallback — #version 300 es strictly at byte 0)
 // ---------------------------------------------------------------------------
@@ -1607,6 +1761,78 @@ void main() {
   fragColor = vec4(col, 1.0);
 }`;
 
+const GLSL_MESH_VS = `#version 300 es
+precision highp float;
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aNorm;
+layout(location=2) in vec3 aCol;
+uniform float uAspect;
+uniform vec3 uCamPos;
+uniform vec2 uTargetXZ;
+out vec3 vNorm;
+out vec3 vCol;
+out vec3 vWorldPos;
+out float vCamDist;
+void main() {
+  vec3 eye = uCamPos;
+  vec3 target = vec3(uTargetXZ.x, 0.35, uTargetXZ.y);
+  vec3 fwdRaw = target - eye;
+  vec3 fwd = length(fwdRaw) > 1e-4 ? normalize(fwdRaw) : vec3(0.0, 0.0, -1.0);
+  vec3 rRaw = cross(fwd, vec3(0.0, 1.0, 0.0));
+  vec3 right = length(rRaw) > 1e-4 ? normalize(rRaw) : vec3(1.0, 0.0, 0.0);
+  vec3 up = cross(right, fwd);
+  vec3 rel = aPos - eye;
+  float cx = dot(rel, right);
+  float cy = dot(rel, up);
+  float cz = dot(rel, fwd);
+  float aspect = max(uAspect, 0.25);
+  float fovScale = 2.144507;
+  float nearZ = 0.2;
+  float farZ = 80.0;
+  float clipZ = ((farZ + nearZ) * cz - 2.0 * farZ * nearZ) / (farZ - nearZ);
+  gl_Position = vec4((cx * fovScale) / aspect, cy * fovScale, clipZ, cz);
+  vNorm = aNorm;
+  vCol = aCol;
+  vWorldPos = aPos;
+  vCamDist = length(rel);
+}`;
+
+const GLSL_MESH_FS = `#version 300 es
+precision highp float;
+in vec3 vNorm;
+in vec3 vCol;
+in vec3 vWorldPos;
+in float vCamDist;
+uniform vec3 uCamPos;
+uniform float uLight;
+out vec4 fragColor;
+void main() {
+  bool light = uLight > 0.5;
+  float nl = length(vNorm);
+  vec3 n = nl > 1e-4 ? (vNorm / nl) : vec3(0.0, 1.0, 0.0);
+  vec3 vRaw = uCamPos - vWorldPos;
+  vec3 v = length(vRaw) > 1e-4 ? normalize(vRaw) : vec3(0.0, 1.0, 0.0);
+  if (dot(n, v) < 0.0) n = -n;
+  vec3 sun = normalize(vec3(0.55, 0.85, 0.42));
+  vec3 fill = normalize(vec3(-0.65, 0.35, -0.55));
+  float ndl = max(dot(n, sun), 0.0);
+  float ndf = max(dot(n, fill), 0.0);
+  vec3 hemiLow = light ? vec3(0.56, 0.58, 0.64) : vec3(0.11, 0.14, 0.22);
+  vec3 hemiHigh = light ? vec3(0.88, 0.94, 1.0) : vec3(0.32, 0.46, 0.72);
+  vec3 hemi = mix(hemiLow, hemiHigh, n.y * 0.5 + 0.5);
+  vec3 h = normalize(sun + v);
+  float spec = pow(max(dot(n, h), 0.0), 40.0);
+  float rim = pow(1.0 - max(dot(n, v), 0.0), 3.0);
+  vec3 rimTint = light ? vec3(0.95, 0.98, 1.0) : vec3(0.36, 0.68, 1.0);
+  vec3 lit = vCol * (hemi * (light ? 0.62 : 0.46) + ndl * vec3(1.0, 0.97, 0.92) * 0.88 + ndf * vec3(0.52, 0.70, 1.0) * 0.32);
+  lit += vec3(1.0, 0.98, 0.94) * spec * 0.36 + rimTint * rim * (light ? 0.16 : 0.34);
+  float peak = max(vCol.r, max(vCol.g, vCol.b));
+  if (peak > 0.92) lit += vCol * 0.24;
+  float fog = clamp((vCamDist - 14.0) / 38.0, 0.0, 0.72);
+  vec3 fogCol = light ? vec3(0.88, 0.92, 0.96) : vec3(0.05, 0.08, 0.15);
+  fragColor = vec4(clamp(mix(lit, fogCol, fog), 0.0, 1.0), 1.0);
+}`;
+
 // 36 vertices x 6 floats (pos.xyz, norm.xyz) for unit cube [-0.5, 0.5]^3.
 const UNIT_CUBE_VERTS = new Float32Array([
   -0.5,-0.5, 0.5, 0,0,1,   0.5,-0.5, 0.5, 0,0,1,   0.5, 0.5, 0.5, 0,0,1,
@@ -1682,7 +1908,8 @@ async function decodeShareState(hash) {
   if (!hash) return null;
   let prefix = '';
   if (hash.startsWith(HASH_PREFIX)) prefix = HASH_PREFIX;
-  else if (hash.startsWith(LEGACY_HASH_PREFIX)) prefix = LEGACY_HASH_PREFIX;
+  else if (hash.startsWith(LEGACY_HASH_PREFIX_V4)) prefix = LEGACY_HASH_PREFIX_V4;
+  else if (hash.startsWith(LEGACY_HASH_PREFIX_V3)) prefix = LEGACY_HASH_PREFIX_V3;
   else return null;
   const token = hash.slice(prefix.length);
   if (!token) return null;
@@ -1697,12 +1924,20 @@ async function decodeShareState(hash) {
     bytes = base64UrlToBytes(token);
   }
   const parsed = JSON.parse(textDecoder.decode(bytes));
-  if (!parsed || typeof parsed !== 'object' || (parsed.v !== 4 && parsed.v !== 3)) return null;
+  if (!parsed || typeof parsed !== 'object' || (parsed.v !== 5 && parsed.v !== 4 && parsed.v !== 3)) return null;
   return parsed;
 }
 
 // ---------------------------------------------------------------------------
 // Lockstep 32-Byte Binary Input Packet Codec (little-endian DataView)
+// packed u32 [24..27]:
+//   bits  0..1 : mode
+//   bit   2    : pdown_ptr
+//   bit   3    : light
+//   bit   4    : hasAction
+//   bits  5..7 : (keys >>> 1) & 0x7   [UP=2, DOWN=4, LEFT=8]
+//   bits  8..23: rawUnit (65535 sentinel <-> 65536)
+//   bits 24..26: (keys >>> 4) & 0x7   [RIGHT=16, JUMP=32, BOOST=64]
 // ---------------------------------------------------------------------------
 function clampInt(val, min, max) {
   return Math.max(min, Math.min(max, val));
@@ -1718,11 +1953,22 @@ export function encodeInputPacket32(pkt = {}) {
   const p0 = Math.fround(pkt.p0 ?? 0);
   const p1 = Math.fround(pkt.p1 ?? 0);
   const mode = (pkt.mode ?? 0) & 3;
-  const pdown = pkt.pdown ? 1 : 0;
+  const pdown = (pkt.pdown & 1) ? 1 : 0;
+  const keys = (((pkt.keys ?? 0) | ((pkt.pdown ?? 0) & 0x7e)) & 0x7e) >>> 0;
+  const keysLo = (keys >>> 1) & 0x7;
+  const keysHi = (keys >>> 4) & 0x7;
   const light = pkt.light ? 1 : 0;
   const hasAction = pkt.action ? 1 : 0;
   const rawUnit = Math.min(65535, Math.max(0, Math.round(pkt.unit ?? 0))) & 0xffff;
-  const packed = (mode | (pdown << 2) | (light << 3) | (hasAction << 4) | (rawUnit << 8)) >>> 0;
+  const packed = (
+    mode
+    | (pdown << 2)
+    | (light << 3)
+    | (hasAction << 4)
+    | (keysLo << 5)
+    | (rawUnit << 8)
+    | (keysHi << 24)
+  ) >>> 0;
   const actPx = clampInt(Math.round((pkt.action?.px ?? px) * 4096), -32767, 32767);
   const actPy = clampInt(Math.round((pkt.action?.py ?? py) * 4096), -32767, 32767);
 
@@ -1769,14 +2015,78 @@ export function decodeInputPacket32(buf) {
   const pdown = (packed >>> 2) & 1;
   const light = (packed >>> 3) & 1;
   const hasAction = ((packed >>> 4) & 1) !== 0;
+  const keysLo = ((packed >>> 5) & 0x7) << 1;
   const rawUnit = (packed >>> 8) & 0xffff;
+  const keysHi = ((packed >>> 24) & 0x7) << 4;
+  const keys = (keysLo | keysHi) & 0x7e;
   const unit = rawUnit === 65535 ? 65536 : rawUnit;
   const actPx = view.getInt16(28, true);
   const actPy = view.getInt16(30, true);
   const action = hasAction
     ? { px: actPx / 4096, py: actPy / 4096, str: 2.3, rad: 0.85 }
     : null;
-  return { magic, seq, dt, px, py, p0, p1, mode, pdown, light, unit, action };
+  return { magic, seq, dt, px, py, p0, p1, mode, pdown, keys, light, unit, action };
+}
+
+// ---------------------------------------------------------------------------
+// Binary .STL Mesh Exporter (80-byte header + u32 triCount + 50 B/triangle)
+// ---------------------------------------------------------------------------
+export function buildBinaryStlFromAux(auxF, vertCount, indexCount) {
+  const safeVerts = Math.max(0, Math.min(Math.floor(vertCount || 0), Math.floor(MESH_MAX_VERT_FLOATS / MESH_VERT_STRIDE_FLOATS)));
+  const maxIdxAvail = (auxF && auxF.byteLength >= MESH_INDEX_BYTE_OFF)
+    ? Math.floor((auxF.byteLength - MESH_INDEX_BYTE_OFF) / 4)
+    : 0;
+  const safeIdxCount = Math.max(0, Math.min(Math.floor(indexCount || 0), MESH_MAX_INDICES, maxIdxAvail));
+  const triCount = (safeVerts > 0 && safeIdxCount >= 3) ? Math.floor(safeIdxCount / 3) : 0;
+  const out = new ArrayBuffer(84 + 50 * triCount);
+  const bytes = new Uint8Array(out);
+  const header = 'Blood Gateway v5 STL export';
+  for (let i = 0; i < header.length && i < 80; i++) {
+    bytes[i] = header.charCodeAt(i);
+  }
+  const dv = new DataView(out);
+  dv.setUint32(80, triCount, true);
+  if (triCount === 0) return out;
+
+  const indices = new Uint32Array(auxF.buffer, auxF.byteOffset + MESH_INDEX_BYTE_OFF, triCount * 3);
+  for (let t = 0; t < triCount; t++) {
+    const i0 = indices[t * 3];
+    const i1 = indices[t * 3 + 1];
+    const i2 = indices[t * 3 + 2];
+    const off = 84 + t * 50;
+    if (i0 >= safeVerts || i1 >= safeVerts || i2 >= safeVerts) {
+      dv.setUint16(off + 48, 0, true);
+      continue;
+    }
+    const o0 = i0 * MESH_VERT_STRIDE_FLOATS;
+    const o1 = i1 * MESH_VERT_STRIDE_FLOATS;
+    const o2 = i2 * MESH_VERT_STRIDE_FLOATS;
+    const x0 = auxF[o0], y0 = auxF[o0 + 1], z0 = auxF[o0 + 2];
+    const x1 = auxF[o1], y1 = auxF[o1 + 1], z1 = auxF[o1 + 2];
+    const x2 = auxF[o2], y2 = auxF[o2 + 1], z2 = auxF[o2 + 2];
+    const e1x = x1 - x0, e1y = y1 - y0, e1z = z1 - z0;
+    const e2x = x2 - x0, e2y = y2 - y0, e2z = z2 - z0;
+    let nx = e1y * e2z - e1z * e2y;
+    let ny = e1z * e2x - e1x * e2z;
+    let nz = e1x * e2y - e1y * e2x;
+    const nLen = Math.hypot(nx, ny, nz);
+    if (nLen > 1e-12) { nx /= nLen; ny /= nLen; nz /= nLen; }
+    else { nx = 0; ny = 0; nz = 0; }
+    dv.setFloat32(off + 0, nx, true);
+    dv.setFloat32(off + 4, ny, true);
+    dv.setFloat32(off + 8, nz, true);
+    dv.setFloat32(off + 12, x0, true);
+    dv.setFloat32(off + 16, y0, true);
+    dv.setFloat32(off + 20, z0, true);
+    dv.setFloat32(off + 24, x1, true);
+    dv.setFloat32(off + 28, y1, true);
+    dv.setFloat32(off + 32, z1, true);
+    dv.setFloat32(off + 36, x2, true);
+    dv.setFloat32(off + 40, y2, true);
+    dv.setFloat32(off + 44, z2, true);
+    dv.setUint16(off + 48, 0, true);
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -1863,9 +2173,13 @@ function decodeCommands(cmdView) {
     const a = cmdView[b + 1], c = cmdView[b + 2], d = cmdView[b + 3], e = cmdView[b + 4], f = cmdView[b + 5], g = cmdView[b + 7];
     if (op === CMD_BEGIN_FRAME) lines.push(`BEGIN_FRAME(slot=${e}, fence=#${d})`);
     else if (op === CMD_UPLOAD_BUFFER) lines.push(`UPLOAD(${BUF_NAMES[a] || a}+${c}, ${f}B)`);
-    else if (op === CMD_DISPATCH_COMPUTE) lines.push(`DISPATCH(${PIPE_NAMES[a] || a}, ${d}×${e}wg)`);
-    else if (op === CMD_BEGIN_RENDER_PASS) lines.push('BEGIN_RENDER_PASS');
+    else if (op === CMD_DISPATCH_COMPUTE) {
+      lines.push(a === PIPE_CUSTOM_COMPUTE
+        ? `DISPATCH(${PIPE_NAMES[a] || a}, ${c}×${d}wg)`
+        : `DISPATCH(${PIPE_NAMES[a] || a}, ${d}×${e}wg)`);
+    } else if (op === CMD_BEGIN_RENDER_PASS) lines.push('BEGIN_RENDER_PASS');
     else if (op === CMD_DRAW_INSTANCED) lines.push(`DRAW_INSTANCED(${PIPE_NAMES[a] || a}, ${d}×${e})`);
+    else if (op === CMD_DRAW_INDEXED) lines.push(`DRAW_INDEXED(${PIPE_NAMES[a] || a}, v=${c}, i=${d})`);
     else if (op === CMD_DRAW_FULLSCREEN) lines.push(`DRAW_FULLSCREEN(${PIPE_NAMES[a] || a}, steps=${a === PIPE_RENDER_CUSTOM_FS ? g : f})`);
     else if (op === CMD_END_RENDER_PASS) lines.push('END_RENDER_PASS');
     else if (op === CMD_SUBMIT_FENCE) lines.push(`SUBMIT_FENCE(#${d}, dev=${c}, res=${f})`);
@@ -1943,7 +2257,14 @@ async function createWebGPUExecutor(canvas, onLost) {
     [BUF_SIM_A]: device.createBuffer({ size: simBytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }),
     [BUF_SIM_B]: device.createBuffer({ size: simBytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }),
     [BUF_SCENE_AUX]: device.createBuffer({ size: MAX_AUX_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }),
+    [BUF_MESH_VERTS]: device.createBuffer({ size: MESH_MAX_VERT_BYTES, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST }),
+    [BUF_MESH_INDICES]: device.createBuffer({ size: MESH_MAX_INDEX_BYTES, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST }),
+    [BUF_CUSTOM_STORAGE_A]: device.createBuffer({ size: CUSTOM_STORAGE_BYTES, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }),
+    [BUF_CUSTOM_STORAGE_B]: device.createBuffer({ size: CUSTOM_STORAGE_BYTES, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }),
   };
+  const zeroCustomStorage = new Uint8Array(CUSTOM_STORAGE_BYTES);
+  device.queue.writeBuffer(buffers[BUF_CUSTOM_STORAGE_A], 0, zeroCustomStorage);
+  device.queue.writeBuffer(buffers[BUF_CUSTOM_STORAGE_B], 0, zeroCustomStorage);
   const gridBuf = device.createBuffer({ size: GRID_CELLS * 5 * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
 
   const computeBgl = device.createBindGroupLayout({
@@ -1952,6 +2273,13 @@ async function createWebGPUExecutor(canvas, onLost) {
       { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
       { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
       { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+    ],
+  });
+  const customComputeBgl = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: UNIFORM_BYTES } },
+      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
     ],
   });
   const partRenderBgl = device.createBindGroupLayout({
@@ -1966,10 +2294,22 @@ async function createWebGPUExecutor(canvas, onLost) {
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', minBindingSize: 256 } },
     ],
   });
-  const customBgl = device.createBindGroupLayout({
+  const customBgl2 = device.createBindGroupLayout({
     entries: [
       { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: UNIFORM_BYTES } },
       { binding: 1, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage', minBindingSize: 256 } },
+    ],
+  });
+  const customBgl3 = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: UNIFORM_BYTES } },
+      { binding: 1, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage', minBindingSize: 256 } },
+      { binding: 2, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
+    ],
+  });
+  const indexedBgl = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: UNIFORM_BYTES } },
     ],
   });
   const waveBgl = device.createBindGroupLayout({
@@ -1989,6 +2329,7 @@ async function createWebGPUExecutor(canvas, onLost) {
   const sdfMod = device.createShaderModule({ code: WGSL_SDF });
   const waveMod = device.createShaderModule({ code: WGSL_WAVE });
   const cadMod = device.createShaderModule({ code: WGSL_CAD });
+  const meshMod = device.createShaderModule({ code: WGSL_INDEXED_MESH });
 
   const computeLayout = device.createPipelineLayout({ bindGroupLayouts: [computeBgl] });
   const computePipes = {
@@ -2043,6 +2384,24 @@ async function createWebGPUExecutor(canvas, onLost) {
       primitive: { topology: 'triangle-list' },
       depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
     }),
+    [PIPE_RENDER_INDEXED_MESH]: device.createRenderPipeline({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [indexedBgl] }),
+      vertex: {
+        module: meshMod,
+        entryPoint: 'vs_main',
+        buffers: [{
+          arrayStride: MESH_VERT_STRIDE_BYTES,
+          attributes: [
+            { shaderLocation: 0, offset: 0, format: 'float32x3' },
+            { shaderLocation: 1, offset: 12, format: 'float32x3' },
+            { shaderLocation: 2, offset: 24, format: 'float32x3' },
+          ],
+        }],
+      },
+      fragment: { module: meshMod, entryPoint: 'fs_main', targets: [{ format }] },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+    }),
   };
 
   const computeBgs = [
@@ -2062,6 +2421,24 @@ async function createWebGPUExecutor(canvas, onLost) {
         { binding: 1, resource: { buffer: buffers[BUF_SIM_B] } },
         { binding: 2, resource: { buffer: buffers[BUF_SIM_A] } },
         { binding: 3, resource: { buffer: gridBuf } },
+      ],
+    }),
+  ];
+  const customComputeBgs = [
+    device.createBindGroup({
+      layout: customComputeBgl,
+      entries: [
+        { binding: 0, resource: { buffer: buffers[BUF_UNIFORM_RING], offset: 0, size: UNIFORM_BYTES } },
+        { binding: 1, resource: { buffer: buffers[BUF_CUSTOM_STORAGE_A] } },
+        { binding: 2, resource: { buffer: buffers[BUF_CUSTOM_STORAGE_B] } },
+      ],
+    }),
+    device.createBindGroup({
+      layout: customComputeBgl,
+      entries: [
+        { binding: 0, resource: { buffer: buffers[BUF_UNIFORM_RING], offset: 0, size: UNIFORM_BYTES } },
+        { binding: 1, resource: { buffer: buffers[BUF_CUSTOM_STORAGE_B] } },
+        { binding: 2, resource: { buffer: buffers[BUF_CUSTOM_STORAGE_A] } },
       ],
     }),
   ];
@@ -2088,11 +2465,35 @@ async function createWebGPUExecutor(canvas, onLost) {
       { binding: 1, resource: { buffer: buffers[BUF_SCENE_AUX], offset: 0, size: 256 } },
     ],
   });
-  const customBg = device.createBindGroup({
-    layout: customBgl,
+  const customBg2 = device.createBindGroup({
+    layout: customBgl2,
     entries: [
       { binding: 0, resource: { buffer: buffers[BUF_UNIFORM_RING], offset: 0, size: UNIFORM_BYTES } },
       { binding: 1, resource: { buffer: buffers[BUF_SCENE_AUX], offset: 0, size: 256 } },
+    ],
+  });
+  const customBgs3 = [
+    device.createBindGroup({
+      layout: customBgl3,
+      entries: [
+        { binding: 0, resource: { buffer: buffers[BUF_UNIFORM_RING], offset: 0, size: UNIFORM_BYTES } },
+        { binding: 1, resource: { buffer: buffers[BUF_SCENE_AUX], offset: 0, size: 256 } },
+        { binding: 2, resource: { buffer: buffers[BUF_CUSTOM_STORAGE_B] } },
+      ],
+    }),
+    device.createBindGroup({
+      layout: customBgl3,
+      entries: [
+        { binding: 0, resource: { buffer: buffers[BUF_UNIFORM_RING], offset: 0, size: UNIFORM_BYTES } },
+        { binding: 1, resource: { buffer: buffers[BUF_SCENE_AUX], offset: 0, size: 256 } },
+        { binding: 2, resource: { buffer: buffers[BUF_CUSTOM_STORAGE_A] } },
+      ],
+    }),
+  ];
+  const indexedBg = device.createBindGroup({
+    layout: indexedBgl,
+    entries: [
+      { binding: 0, resource: { buffer: buffers[BUF_UNIFORM_RING], offset: 0, size: UNIFORM_BYTES } },
     ],
   });
   const waveBg = device.createBindGroup({
@@ -2105,7 +2506,11 @@ async function createWebGPUExecutor(canvas, onLost) {
 
   const customPipeCache = new Map();
   const activeCustomByCart = new Map();
+  const customComputePipeCache = new Map();
+  const activeComputeByCart = new Map();
   let activeCustomKey = null;
+  let activeComputeKey = null;
+  let lastCustomComputeDst = 0; // 0 -> B, 1 -> A
   let dead = false;
   device.lost.then((info) => {
     if (!dead && onLost) onLost(info?.message || 'WebGPU device lost');
@@ -2116,52 +2521,105 @@ async function createWebGPUExecutor(canvas, onLost) {
     gpuCompute: true,
     selectCustomShader(cartId) {
       activeCustomKey = activeCustomByCart.get(cartId) || null;
+      activeComputeKey = activeComputeByCart.get(cartId) || null;
     },
     async compileCustomShader(cartId, wgslSrc, _glslSrc, opts = {}) {
       const t0 = performance.now();
       const force = Boolean(opts && opts.force);
+      const computeWgsl = typeof opts?.computeWgsl === 'string' ? opts.computeWgsl : '';
+      const errors = [];
+
+      // 1. Optional Custom Compute Shader (PIPE_CUSTOM_COMPUTE = 101)
+      if (computeWgsl && computeWgsl.trim()) {
+        const cKey = `${cartId}\n__compute__\n${computeWgsl}`;
+        if (!force && customComputePipeCache.has(cKey)) {
+          activeComputeByCart.set(cartId, cKey);
+          activeComputeKey = cKey;
+        } else {
+          device.pushErrorScope('validation');
+          let cPipe = null;
+          let cErr = '';
+          try {
+            const cMod = device.createShaderModule({ code: computeWgsl });
+            if (typeof cMod.getCompilationInfo === 'function') {
+              const info = await cMod.getCompilationInfo();
+              const errs = info.messages.filter((m) => m.type === 'error');
+              if (errs.length > 0) {
+                cErr = errs.map((m) => `L${m.lineNum}:${m.linePos} ${m.message}`).join('; ');
+              }
+            }
+            if (!cErr) {
+              cPipe = device.createComputePipeline({
+                layout: device.createPipelineLayout({ bindGroupLayouts: [customComputeBgl] }),
+                compute: { module: cMod, entryPoint: 'cs_main' },
+              });
+            }
+          } catch (err) {
+            cErr = err?.message || String(err);
+          }
+          const cValErr = await device.popErrorScope();
+          if (cValErr) cErr = cErr || cValErr.message;
+          if (cErr || !cPipe) {
+            // Preserve last-good compute pipeline on compile error.
+            errors.push(`Compute WGSL error (${cartId}): ${cErr || 'unknown error'}`);
+          } else {
+            customComputePipeCache.set(cKey, cPipe);
+            activeComputeByCart.set(cartId, cKey);
+            activeComputeKey = cKey;
+          }
+        }
+      }
+
+      // 2. Render Shader (2-binding or 3-binding depending on @binding(2) presence)
       if (!wgslSrc || !String(wgslSrc).trim()) {
-        return { ok: false, ms: Math.max(0, performance.now() - t0), error: `Cartridge "${cartId}" did not supply WGSL shader source` };
+        const ms = Math.max(0, performance.now() - t0);
+        return { ok: false, ms, error: `Cartridge "${cartId}" did not supply WGSL shader source` };
       }
       const key = `${cartId}\n${wgslSrc}`;
+      const usesComputeField = /@binding\(\s*2\s*\)/.test(wgslSrc);
       if (!force && customPipeCache.has(key)) {
         activeCustomByCart.set(cartId, key);
         activeCustomKey = key;
-        return { ok: true, ms: Math.max(0, performance.now() - t0), error: null };
-      }
-      device.pushErrorScope('validation');
-      let pipe = null;
-      let errMsg = '';
-      try {
-        const mod = device.createShaderModule({ code: wgslSrc });
-        if (typeof mod.getCompilationInfo === 'function') {
-          const info = await mod.getCompilationInfo();
-          const errs = info.messages.filter((m) => m.type === 'error');
-          if (errs.length > 0) {
-            errMsg = errs.map((m) => `L${m.lineNum}:${m.linePos} ${m.message}`).join('; ');
+      } else {
+        device.pushErrorScope('validation');
+        let pipe = null;
+        let errMsg = '';
+        try {
+          const mod = device.createShaderModule({ code: wgslSrc });
+          if (typeof mod.getCompilationInfo === 'function') {
+            const info = await mod.getCompilationInfo();
+            const errs = info.messages.filter((m) => m.type === 'error');
+            if (errs.length > 0) {
+              errMsg = errs.map((m) => `L${m.lineNum}:${m.linePos} ${m.message}`).join('; ');
+            }
           }
+          if (!errMsg) {
+            pipe = device.createRenderPipeline({
+              layout: device.createPipelineLayout({ bindGroupLayouts: [usesComputeField ? customBgl3 : customBgl2] }),
+              vertex: { module: mod, entryPoint: 'vs_main' },
+              fragment: { module: mod, entryPoint: 'fs_main', targets: [{ format }] },
+              primitive: { topology: 'triangle-list' },
+            });
+          }
+        } catch (err) {
+          errMsg = err?.message || String(err);
         }
-        if (!errMsg) {
-          pipe = device.createRenderPipeline({
-            layout: device.createPipelineLayout({ bindGroupLayouts: [customBgl] }),
-            vertex: { module: mod, entryPoint: 'vs_main' },
-            fragment: { module: mod, entryPoint: 'fs_main', targets: [{ format }] },
-            primitive: { topology: 'triangle-list' },
-          });
+        const valErr = await device.popErrorScope();
+        if (valErr) errMsg = errMsg || valErr.message;
+        if (errMsg || !pipe) {
+          // Keep the last working pipeline active so syntax typos never black-screen the viewport.
+          errors.push(`WGSL compile error (${cartId}): ${errMsg || 'unknown error'}`);
+        } else {
+          customPipeCache.set(key, { pipe, usesComputeField });
+          activeCustomByCart.set(cartId, key);
+          activeCustomKey = key;
         }
-      } catch (err) {
-        errMsg = err?.message || String(err);
       }
-      const valErr = await device.popErrorScope();
-      if (valErr) errMsg = errMsg || valErr.message;
+
       const ms = Math.max(0, performance.now() - t0);
-      if (errMsg || !pipe) {
-        // Keep the last working pipeline active so syntax typos never black-screen the viewport.
-        return { ok: false, ms, error: `WGSL compile error (${cartId}): ${errMsg || 'unknown error'}` };
+      if (errors.length > 0) {
+        return { ok: false, ms, error: errors.join(' | ') };
       }
-      customPipeCache.set(key, pipe);
-      activeCustomByCart.set(cartId, key);
-      activeCustomKey = key;
       return { ok: true, ms, error: null };
     },
     execute(cmdView, memBuf, srcPtrs, onFenceDone, execOpts = {}) {
@@ -2171,7 +2629,10 @@ async function createWebGPUExecutor(canvas, onLost) {
       if (!overlay) {
         for (let i = 0; i < cmdCount; i++) {
           const b = CMD_HDR_LEN + i * CMD_STRIDE;
-          if (cmdView[b] === CMD_DRAW_INSTANCED && (cmdView[b + 1] === PIPE_RENDER_WAVE_MESH || cmdView[b + 1] === PIPE_RENDER_CAD_RIG)) {
+          if (
+            cmdView[b] === CMD_DRAW_INDEXED
+            || (cmdView[b] === CMD_DRAW_INSTANCED && (cmdView[b + 1] === PIPE_RENDER_WAVE_MESH || cmdView[b + 1] === PIPE_RENDER_CAD_RIG))
+          ) {
             needsDepth = true;
           }
         }
@@ -2190,15 +2651,32 @@ async function createWebGPUExecutor(canvas, onLost) {
           const base = srcKind === SRC_UNIFORMS ? srcPtrs.uniPtr : srcPtrs.auxPtr;
           if (buf && byteLen > 0) {
             const avail = Math.max(0, memBuf.byteLength - (base + srcOff));
-            const len = Math.min(byteLen, buf.size - dstOff, avail);
+            const len = Math.min(byteLen, buf.size - dstOff, avail) & ~3;
             if (len > 0) device.queue.writeBuffer(buf, dstOff, memBuf, base + srcOff, len);
           }
         } else if (op === CMD_DISPATCH_COMPUTE) {
           if (renderPass) { renderPass.end(); renderPass = null; }
-          if (!computePass) computePass = encoder.beginComputePass();
-          computePass.setPipeline(computePipes[cmdView[b + 1]]);
-          computePass.setBindGroup(0, computeBgs[cmdView[b + 2] & 1], [cmdView[b + 6]]);
-          computePass.dispatchWorkgroups(cmdView[b + 3], cmdView[b + 4], cmdView[b + 5]);
+          const pipeId = cmdView[b + 1];
+          if (pipeId === PIPE_CUSTOM_COMPUTE) {
+            const cPipe = activeComputeKey ? customComputePipeCache.get(activeComputeKey) : null;
+            if (cPipe) {
+              if (!computePass) computePass = encoder.beginComputePass();
+              const wgX = cmdView[b + 2] || 8;
+              const wgY = cmdView[b + 3] || 8;
+              const wgZ = cmdView[b + 4] || 1;
+              const pp = cmdView[b + 5] & 1;
+              const ringOff = cmdView[b + 6];
+              computePass.setPipeline(cPipe);
+              computePass.setBindGroup(0, customComputeBgs[pp], [ringOff]);
+              computePass.dispatchWorkgroups(wgX, wgY, wgZ);
+              lastCustomComputeDst = pp;
+            }
+          } else if (computePipes[pipeId]) {
+            if (!computePass) computePass = encoder.beginComputePass();
+            computePass.setPipeline(computePipes[pipeId]);
+            computePass.setBindGroup(0, computeBgs[cmdView[b + 2] & 1], [cmdView[b + 6]]);
+            computePass.dispatchWorkgroups(cmdView[b + 3], cmdView[b + 4], cmdView[b + 5]);
+          }
         } else if (op === CMD_BEGIN_RENDER_PASS) {
           if (computePass) { computePass.end(); computePass = null; }
           const desc = {
@@ -2218,6 +2696,15 @@ async function createWebGPUExecutor(canvas, onLost) {
             };
           }
           renderPass = encoder.beginRenderPass(desc);
+        } else if (op === CMD_DRAW_INDEXED && renderPass) {
+          const pipeId = cmdView[b + 1], vCount = cmdView[b + 2], iCount = cmdView[b + 3], ringOff = cmdView[b + 4];
+          if (vCount > 0 && iCount > 0) {
+            renderPass.setPipeline(renderPipes[pipeId] || renderPipes[PIPE_RENDER_INDEXED_MESH]);
+            renderPass.setBindGroup(0, indexedBg, [ringOff]);
+            renderPass.setVertexBuffer(0, buffers[BUF_MESH_VERTS]);
+            renderPass.setIndexBuffer(buffers[BUF_MESH_INDICES], 'uint32');
+            renderPass.drawIndexed(Math.min(iCount, MESH_MAX_INDICES));
+          }
         } else if (op === CMD_DRAW_INSTANCED && renderPass) {
           const pipeId = cmdView[b + 1], bgId = cmdView[b + 2], vCount = cmdView[b + 3], iCount = cmdView[b + 4], ringOff = cmdView[b + 5], lightFlag = cmdView[b + 6];
           const chosenPipeId = overlay
@@ -2239,10 +2726,10 @@ async function createWebGPUExecutor(canvas, onLost) {
           const pipeId = cmdView[b + 1];
           const ringOff = pipeId === PIPE_RENDER_CUSTOM_FS ? cmdView[b + 5] : cmdView[b + 3];
           if (pipeId === PIPE_RENDER_CUSTOM_FS) {
-            const customPipe = activeCustomKey ? customPipeCache.get(activeCustomKey) : null;
-            if (!customPipe) continue;
-            renderPass.setPipeline(customPipe);
-            renderPass.setBindGroup(0, customBg, [ringOff]);
+            const entry = activeCustomKey ? customPipeCache.get(activeCustomKey) : null;
+            if (!entry) continue;
+            renderPass.setPipeline(entry.pipe);
+            renderPass.setBindGroup(0, entry.usesComputeField ? customBgs3[lastCustomComputeDst & 1] : customBg2, [ringOff]);
           } else {
             renderPass.setPipeline(renderPipes[pipeId] || renderPipes[PIPE_RENDER_SDF]);
             renderPass.setBindGroup(0, sdfBg, [ringOff]);
@@ -2279,6 +2766,7 @@ async function createWebGPUExecutor(canvas, onLost) {
     dispose() {
       dead = true;
       customPipeCache.clear();
+      customComputePipeCache.clear();
       depthTex.destroy();
       cadCubeBuf.destroy();
       for (const k of Object.keys(buffers)) buffers[k].destroy();
@@ -2407,6 +2895,28 @@ function createWebGL2Executor(canvas) {
   const uCadCam = gl.getUniformLocation(cadProg, 'uCam');
   const uCadLight = gl.getUniformLocation(cadProg, 'uLight');
 
+  // Indexed 3D Mesh program + VAO (36 B/vert: pos3@0, norm3@12, col3@24 + uint32 indices)
+  const meshProg = link(GLSL_MESH_VS, GLSL_MESH_FS, 'IndexedMesh');
+  const meshVao = gl.createVertexArray();
+  gl.bindVertexArray(meshVao);
+  const meshVertBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, meshVertBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, MESH_MAX_VERT_BYTES, gl.DYNAMIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, MESH_VERT_STRIDE_BYTES, 0);
+  gl.enableVertexAttribArray(1);
+  gl.vertexAttribPointer(1, 3, gl.FLOAT, false, MESH_VERT_STRIDE_BYTES, 12);
+  gl.enableVertexAttribArray(2);
+  gl.vertexAttribPointer(2, 3, gl.FLOAT, false, MESH_VERT_STRIDE_BYTES, 24);
+  const meshIdxBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, meshIdxBuf);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, MESH_MAX_INDEX_BYTES, gl.DYNAMIC_DRAW);
+  gl.bindVertexArray(null);
+  const uMeshAspect = gl.getUniformLocation(meshProg, 'uAspect');
+  const uMeshCamPos = gl.getUniformLocation(meshProg, 'uCamPos');
+  const uMeshTargetXZ = gl.getUniformLocation(meshProg, 'uTargetXZ');
+  const uMeshLight = gl.getUniformLocation(meshProg, 'uLight');
+
   const customCache = new Map();
   const activeCustomByCart = new Map();
   let activeCustomKey = null;
@@ -2474,6 +2984,8 @@ function createWebGL2Executor(canvas) {
           sceneTarget = cmdView[b + 1] === PIPE_RENDER_CUSTOM_FS ? 'custom' : 'sdf';
         } else if (cmdView[b] === CMD_DRAW_INSTANCED && cmdView[b + 1] === PIPE_RENDER_CAD_RIG) {
           sceneTarget = 'cad';
+        } else if (cmdView[b] === CMD_DRAW_INDEXED) {
+          sceneTarget = 'mesh';
         }
       }
       let uni = null;
@@ -2482,13 +2994,28 @@ function createWebGL2Executor(canvas) {
         const b = CMD_HDR_LEN + i * CMD_STRIDE;
         const op = cmdView[b];
         if (op === CMD_UPLOAD_BUFFER) {
-          const resId = cmdView[b + 1], srcKind = cmdView[b + 3], srcOff = cmdView[b + 4], byteLen = cmdView[b + 5];
+          const resId = cmdView[b + 1], dstOff = cmdView[b + 2], srcKind = cmdView[b + 3], srcOff = cmdView[b + 4], byteLen = cmdView[b + 5];
           if (resId === BUF_UNIFORM_RING && srcKind === SRC_UNIFORMS) {
             uni = new Float32Array(memBuf, srcPtrs.uniPtr + srcOff, UNIFORM_LEN);
           } else if (resId === BUF_INST_CPU && srcKind === SRC_AUX) {
             const countF = Math.min(byteLen / 4, MAX_CPU_ENTITIES * INST_STRIDE);
             gl.bindBuffer(gl.ARRAY_BUFFER, instBuf);
             gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Float32Array(memBuf, srcPtrs.auxPtr + srcOff, countF));
+          } else if (resId === BUF_MESH_VERTS && srcKind === SRC_AUX) {
+            const avail = Math.max(0, memBuf.byteLength - (srcPtrs.auxPtr + srcOff));
+            const len = Math.min(byteLen, MESH_MAX_VERT_BYTES - dstOff, avail) & ~3;
+            if (len > 0) {
+              gl.bindBuffer(gl.ARRAY_BUFFER, meshVertBuf);
+              gl.bufferSubData(gl.ARRAY_BUFFER, dstOff, new Uint8Array(memBuf, srcPtrs.auxPtr + srcOff, len));
+            }
+          } else if (resId === BUF_MESH_INDICES && srcKind === SRC_AUX) {
+            const avail = Math.max(0, memBuf.byteLength - (srcPtrs.auxPtr + srcOff));
+            const len = Math.min(byteLen, MESH_MAX_INDEX_BYTES - dstOff, avail) & ~3;
+            if (len > 0) {
+              gl.bindVertexArray(meshVao);
+              gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, meshIdxBuf);
+              gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, dstOff, new Uint8Array(memBuf, srcPtrs.auxPtr + srcOff, len));
+            }
           } else if (resId === BUF_SCENE_AUX && srcKind === SRC_AUX) {
             if (sceneTarget === 'sdf' || sceneTarget === 'custom') {
               auxScenePad.fill(0);
@@ -2499,7 +3026,7 @@ function createWebGL2Executor(canvas) {
               const countF = Math.floor(Math.min(byteLen, 16 * 12 * 4) / 4);
               gl.bindBuffer(gl.ARRAY_BUFFER, cadBoxBuf);
               gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Float32Array(memBuf, srcPtrs.auxPtr + srcOff, countF));
-            } else {
+            } else if (sceneTarget === 'wave') {
               const countF = Math.floor(Math.min(byteLen, MAX_AUX_BYTES) / 4);
               gl.bindBuffer(gl.ARRAY_BUFFER, waveCellBuf);
               gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Float32Array(memBuf, srcPtrs.auxPtr + srcOff, countF));
@@ -2510,6 +3037,24 @@ function createWebGL2Executor(canvas) {
           if (!overlay) {
             gl.clearColor(f32FromBits(cmdView[b + 1]), f32FromBits(cmdView[b + 2]), f32FromBits(cmdView[b + 3]), f32FromBits(cmdView[b + 4]));
             gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+          }
+        } else if (op === CMD_DRAW_INDEXED) {
+          const iCount = Math.min(cmdView[b + 3], MESH_MAX_INDICES);
+          const light = cmdView[b + 5];
+          const aspect = uni ? Math.max(uni[2], 0.25) : 1.6;
+          if (iCount > 0) {
+            gl.disable(gl.BLEND);
+            gl.disable(gl.CULL_FACE);
+            gl.enable(gl.DEPTH_TEST);
+            gl.depthFunc(gl.LESS);
+            gl.useProgram(meshProg);
+            gl.uniform1f(uMeshAspect, aspect);
+            gl.uniform3f(uMeshCamPos, uni ? uni[16] : 0, uni ? uni[17] : 6.0, uni ? uni[18] : 10.0);
+            gl.uniform2f(uMeshTargetXZ, uni ? uni[19] : 0, uni ? uni[20] : 0);
+            gl.uniform1f(uMeshLight, light ? 1.0 : 0.0);
+            gl.bindVertexArray(meshVao);
+            gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, meshIdxBuf);
+            gl.drawElements(gl.TRIANGLES, iCount, gl.UNSIGNED_INT, 0);
           }
         } else if (op === CMD_DRAW_INSTANCED) {
           const pipeId = cmdView[b + 1], vCount = cmdView[b + 3], iCount = cmdView[b + 4], light = cmdView[b + 6], gridSide = cmdView[b + 7];
@@ -2588,12 +3133,16 @@ function createWebGL2Executor(canvas) {
       gl.deleteBuffer(cadBoxBuf);
       gl.deleteVertexArray(cadVao);
       gl.deleteProgram(cadProg);
+      gl.deleteBuffer(meshVertBuf);
+      gl.deleteBuffer(meshIdxBuf);
+      gl.deleteVertexArray(meshVao);
+      gl.deleteProgram(meshProg);
     },
   };
 }
 
 // ---------------------------------------------------------------------------
-// Canvas 2D Executor (software fallback for all 5 cartridge kinds)
+// Canvas 2D Executor (software fallback for all 6 cartridge kinds + Peer B)
 // ---------------------------------------------------------------------------
 function createCanvas2DExecutor(canvas) {
   const ctx = canvas.getContext('2d');
@@ -2612,15 +3161,130 @@ function createCanvas2DExecutor(canvas) {
     execute(cmdView, memBuf, srcPtrs, onFenceDone, execOpts = {}) {
       const overlay = Boolean(execOpts.overlay);
       const cmdCount = cmdView[2];
-      let uni = null, aux = null;
+      let uni = null, aux = null, meshVerts = null, meshIndices = null;
       for (let i = 0; i < cmdCount; i++) {
         const b = CMD_HDR_LEN + i * CMD_STRIDE;
         const op = cmdView[b];
         if (op === CMD_UPLOAD_BUFFER) {
           const resId = cmdView[b + 1], srcOff = cmdView[b + 4], byteLen = cmdView[b + 5];
-          if (resId === BUF_UNIFORM_RING) uni = new Float32Array(memBuf, srcPtrs.uniPtr + srcOff, UNIFORM_LEN);
-          else if (resId === BUF_INST_CPU || resId === BUF_SCENE_AUX) {
-            aux = new Float32Array(memBuf, srcPtrs.auxPtr + srcOff, Math.floor(byteLen / 4));
+          if (resId === BUF_UNIFORM_RING) {
+            uni = new Float32Array(memBuf, srcPtrs.uniPtr + srcOff, UNIFORM_LEN);
+          } else if (resId === BUF_MESH_VERTS) {
+            const avail = Math.max(0, memBuf.byteLength - (srcPtrs.auxPtr + srcOff));
+            const countF = Math.floor(Math.min(byteLen, avail) / 4);
+            meshVerts = new Float32Array(memBuf, srcPtrs.auxPtr + srcOff, countF);
+          } else if (resId === BUF_MESH_INDICES) {
+            const avail = Math.max(0, memBuf.byteLength - (srcPtrs.auxPtr + srcOff));
+            const countI = Math.floor(Math.min(byteLen, avail) / 4);
+            meshIndices = new Uint32Array(memBuf, srcPtrs.auxPtr + srcOff, countI);
+          } else if (resId === BUF_INST_CPU || resId === BUF_SCENE_AUX) {
+            const avail = Math.max(0, memBuf.byteLength - (srcPtrs.auxPtr + srcOff));
+            aux = new Float32Array(memBuf, srcPtrs.auxPtr + srcOff, Math.floor(Math.min(byteLen, avail) / 4));
+          }
+        } else if (op === CMD_DRAW_INDEXED && uni && meshVerts && meshIndices) {
+          const vCount = Math.min(cmdView[b + 2], Math.floor(meshVerts.length / MESH_VERT_STRIDE_FLOATS));
+          const iCount = Math.min(cmdView[b + 3], meshIndices.length);
+          const light = cmdView[b + 5] !== 0;
+          const w = canvas.width, h = canvas.height;
+          if (!overlay) {
+            ctx.globalCompositeOperation = 'source-over';
+            const sky = ctx.createLinearGradient(0, 0, 0, h);
+            if (light) {
+              sky.addColorStop(0, '#cfe3f8');
+              sky.addColorStop(1, '#eef2f6');
+            } else {
+              sky.addColorStop(0, '#070b18');
+              sky.addColorStop(1, '#121a2d');
+            }
+            ctx.fillStyle = sky;
+            ctx.fillRect(0, 0, w, h);
+          }
+          if (vCount > 0 && iCount >= 3) {
+            const eyeX = uni[16] || 0, eyeY = uni[17] || 6.0, eyeZ = uni[18] || 10.0;
+            const tgtX = uni[19] || 0, tgtY = 0.35, tgtZ = uni[20] || 0;
+            let fx = tgtX - eyeX, fy = tgtY - eyeY, fz = tgtZ - eyeZ;
+            const fLen = Math.hypot(fx, fy, fz) || 1;
+            fx /= fLen; fy /= fLen; fz /= fLen;
+            // right = normalize(cross(fwd, (0,1,0))) = normalize((-fz, 0, fx))
+            let rx = -fz, ry = 0, rz = fx;
+            const rLen = Math.hypot(rx, ry, rz);
+            if (rLen > 1e-4) { rx /= rLen; ry /= rLen; rz /= rLen; }
+            else { rx = 1; ry = 0; rz = 0; }
+            const ux = ry * fz - rz * fy;
+            const uy = rz * fx - rx * fz;
+            const uz = rx * fy - ry * fx;
+            const aspect = Math.max(uni[2] || (w / Math.max(1, h)), 0.25);
+            const fovScale = 2.144507; // 1 / tan(25 deg) -> 50 deg vertical FOV
+
+            const sxArr = new Float32Array(vCount);
+            const syArr = new Float32Array(vCount);
+            const szArr = new Float32Array(vCount);
+            for (let v = 0; v < vCount; v++) {
+              const vo = v * MESH_VERT_STRIDE_FLOATS;
+              const dx = meshVerts[vo] - eyeX;
+              const dy = meshVerts[vo + 1] - eyeY;
+              const dz = meshVerts[vo + 2] - eyeZ;
+              const cx = dx * rx + dy * ry + dz * rz;
+              const cy = dx * ux + dy * uy + dz * uz;
+              const cz = dx * fx + dy * fy + dz * fz;
+              szArr[v] = cz;
+              if (cz > 0.2) {
+                const ndcX = (cx * fovScale) / (aspect * cz);
+                const ndcY = (cy * fovScale) / cz;
+                sxArr[v] = (ndcX * 0.5 + 0.5) * w;
+                syArr[v] = (0.5 - ndcY * 0.5) * h;
+              }
+            }
+
+            const triEnd = iCount - (iCount % 3);
+            const tris = [];
+            for (let t = 0; t < triEnd; t += 3) {
+              const i0 = meshIndices[t], i1 = meshIndices[t + 1], i2 = meshIndices[t + 2];
+              if (i0 >= vCount || i1 >= vCount || i2 >= vCount) continue;
+              const z0 = szArr[i0], z1 = szArr[i1], z2 = szArr[i2];
+              if (z0 <= 0.2 || z1 <= 0.2 || z2 <= 0.2) continue;
+              tris.push({ i0, i1, i2, depth: (z0 + z1 + z2) / 3 });
+            }
+            tris.sort((a, b2) => b2.depth - a.depth);
+
+            const lx = 0.514, ly = 0.794, lz = 0.392;
+            const amb = light ? 0.44 : 0.28;
+            ctx.lineWidth = 0.6;
+            for (let k = 0; k < tris.length; k++) {
+              const { i0, i1, i2, depth } = tris[k];
+              const o0 = i0 * MESH_VERT_STRIDE_FLOATS;
+              const o1 = i1 * MESH_VERT_STRIDE_FLOATS;
+              const o2 = i2 * MESH_VERT_STRIDE_FLOATS;
+              let nx = meshVerts[o0 + 3] + meshVerts[o1 + 3] + meshVerts[o2 + 3];
+              let ny = meshVerts[o0 + 4] + meshVerts[o1 + 4] + meshVerts[o2 + 4];
+              let nz = meshVerts[o0 + 5] + meshVerts[o1 + 5] + meshVerts[o2 + 5];
+              const nl = Math.hypot(nx, ny, nz);
+              if (nl > 1e-4) { nx /= nl; ny /= nl; nz /= nl; }
+              else { nx = 0; ny = 1; nz = 0; }
+              const diff = Math.max(0, nx * lx + ny * ly + nz * lz) * 0.85;
+              const hemi = (ny * 0.5 + 0.5) * 0.18;
+              const shade = amb + diff + hemi;
+              const cr = (meshVerts[o0 + 6] + meshVerts[o1 + 6] + meshVerts[o2 + 6]) / 3;
+              const cg = (meshVerts[o0 + 7] + meshVerts[o1 + 7] + meshVerts[o2 + 7]) / 3;
+              const cb = (meshVerts[o0 + 8] + meshVerts[o1 + 8] + meshVerts[o2 + 8]) / 3;
+              const fog = Math.max(0, Math.min(0.65, (depth - 14) / 36));
+              const fr = light ? 0.90 : 0.06;
+              const fg = light ? 0.93 : 0.09;
+              const fb = light ? 0.96 : 0.16;
+              const r = Math.max(0, Math.min(255, Math.round(((cr * shade) * (1 - fog) + fr * fog) * 255)));
+              const g = Math.max(0, Math.min(255, Math.round(((cg * shade) * (1 - fog) + fg * fog) * 255)));
+              const bl = Math.max(0, Math.min(255, Math.round(((cb * shade) * (1 - fog) + fb * fog) * 255)));
+              const col = `rgb(${r},${g},${bl})`;
+              ctx.fillStyle = col;
+              ctx.strokeStyle = col;
+              ctx.beginPath();
+              ctx.moveTo(sxArr[i0], syArr[i0]);
+              ctx.lineTo(sxArr[i1], syArr[i1]);
+              ctx.lineTo(sxArr[i2], syArr[i2]);
+              ctx.closePath();
+              ctx.fill();
+              ctx.stroke();
+            }
           }
         } else if (op === CMD_DRAW_FULLSCREEN && uni) {
           const pipeId = cmdView[b + 1];
@@ -2758,10 +3422,11 @@ function buildCartridgeFromExports(ex, label, rawBytes, gzipBytes, importsCount,
   const d = Array.from(new Uint32Array(ex.memory.buffer, descPtr, 16));
   ex.blood_free(descPtr, 16 * 4);
 
+  const isV4 = d[0] === ABI_MAGIC_V4 && d[1] === ABI_VERSION_V4;
   const isV3 = d[0] === ABI_MAGIC_V3 && d[1] === ABI_VERSION_V3;
   const isV2 = d[0] === ABI_MAGIC_V2 && d[1] === ABI_VERSION_V2;
-  if (!isV3 && !isV2) {
-    throw new Error(`Cartridge "${label}" ABI mismatch (magic=0x${d[0].toString(16)}, ver=${d[1]}; expected v2 or v3)`);
+  if (!isV4 && !isV3 && !isV2) {
+    throw new Error(`Cartridge "${label}" ABI mismatch (magic=0x${d[0].toString(16)}, ver=${d[1]}; expected v2, v3, or v4)`);
   }
 
   const metaLen = d[14];
@@ -2774,15 +3439,25 @@ function buildCartridgeFromExports(ex, label, rawBytes, gzipBytes, importsCount,
 
   const caps = d[4];
   const hasCustomShaders = ((caps & CAP_CUSTOM_SHADER) !== 0)
+    || ((caps & CAP_CUSTOM_COMPUTE) !== 0)
     || typeof ex.cart_shader_wgsl === 'function'
-    || typeof ex.cart_shader_glsl === 'function';
+    || typeof ex.cart_shader_glsl === 'function'
+    || typeof ex.cart_compute_wgsl === 'function';
   let shaders = null;
   let originalShaders = null;
   if (hasCustomShaders) {
     const wgsl = readCustomShader(ex, 'cart_shader_wgsl', PIPE_RENDER_CUSTOM_FS);
     const glsl = readCustomShader(ex, 'cart_shader_glsl', PIPE_RENDER_CUSTOM_FS);
-    if (wgsl.bytes > 0 || glsl.bytes > 0) {
-      originalShaders = { wgsl: wgsl.source, wgslBytes: wgsl.bytes, glsl: glsl.source, glslBytes: glsl.bytes };
+    const compute = readCustomShader(ex, 'cart_compute_wgsl', PIPE_CUSTOM_COMPUTE);
+    if (wgsl.bytes > 0 || glsl.bytes > 0 || compute.bytes > 0) {
+      originalShaders = {
+        wgsl: wgsl.source,
+        wgslBytes: wgsl.bytes,
+        glsl: glsl.source,
+        glslBytes: glsl.bytes,
+        computeWgsl: compute.source,
+        computeBytes: compute.bytes,
+      };
       shaders = { ...originalShaders };
     }
   }
@@ -2857,12 +3532,13 @@ async function loadFusedPatchbayFromBytes(bytes, label, gzipBytes = null) {
 }
 
 // ---------------------------------------------------------------------------
-// Soft WebAudio Metallic Clank (explicitly opt-in, muted by default)
+// Soft WebAudio Metallic Clank + Arena Procedural Game Audio (opt-in, muted by default)
 // ---------------------------------------------------------------------------
 function createClankAudio() {
   let ctx = null;
   let enabled = false;
   let lastMs = 0;
+  const lastEvtMs = { bump: 0, orb: 0, jump: 0, fall: 0, clear: 0 };
 
   const ensureCtx = () => {
     if (ctx) return ctx;
@@ -2870,6 +3546,24 @@ function createClankAudio() {
     if (!AC) return null;
     ctx = new AC();
     return ctx;
+  };
+
+  const playTone = (c, type, f0, f1, startOffset, dur, peakGain) => {
+    const t = c.currentTime + startOffset;
+    const osc = c.createOscillator();
+    const g = c.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(Math.max(40, f0), t);
+    if (f1 !== f0) {
+      osc.frequency.exponentialRampToValueAtTime(Math.max(40, f1), t + dur);
+    }
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(peakGain, t + 0.006);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    osc.connect(g);
+    g.connect(c.destination);
+    osc.start(t);
+    osc.stop(t + dur + 0.015);
   };
 
   return {
@@ -2911,6 +3605,42 @@ function createClankAudio() {
         osc.stop(t + 0.12);
       }
     },
+    playArenaMask(soundMask, soundInt = 1.0) {
+      if (!enabled || !soundMask) return;
+      const c = ensureCtx();
+      if (!c || c.state !== 'running') return;
+      const nowMs = performance.now();
+      const k = Math.max(0.25, Math.min(1.5, Number.isFinite(soundInt) ? soundInt : 1.0));
+
+      if ((soundMask & SND_BUMP) && (nowMs - lastEvtMs.bump >= 90)) {
+        lastEvtMs.bump = nowMs;
+        playTone(c, 'triangle', 320 + 180 * k, 110, 0, 0.09, 0.055 * k);
+        playTone(c, 'sine', 960, 420, 0, 0.06, 0.03 * k);
+      }
+      if ((soundMask & SND_ORB) && (nowMs - lastEvtMs.orb >= 70)) {
+        lastEvtMs.orb = nowMs;
+        playTone(c, 'sine', 880, 1320, 0, 0.16, 0.055);
+        playTone(c, 'triangle', 1320, 1760, 0.04, 0.14, 0.035);
+      }
+      if ((soundMask & SND_JUMP) && (nowMs - lastEvtMs.jump >= 120)) {
+        lastEvtMs.jump = nowMs;
+        playTone(c, 'sine', 190, 560, 0, 0.12, 0.04);
+        playTone(c, 'triangle', 260, 680, 0.01, 0.09, 0.02);
+      }
+      if ((soundMask & SND_FALL) && (nowMs - lastEvtMs.fall >= 300)) {
+        lastEvtMs.fall = nowMs;
+        playTone(c, 'sawtooth', 260, 72, 0, 0.32, 0.04);
+        playTone(c, 'sine', 180, 62, 0.04, 0.28, 0.035);
+      }
+      if ((soundMask & SND_STAGE_CLEAR) && (nowMs - lastEvtMs.clear >= 500)) {
+        lastEvtMs.clear = nowMs;
+        // Major triad arpeggio (C5 - E5 - G5 - C6)
+        const notes = [523.25, 659.25, 783.99, 1046.5];
+        for (let i = 0; i < notes.length; i++) {
+          playTone(c, 'triangle', notes[i], notes[i], i * 0.075, 0.28, 0.05);
+        }
+      }
+    },
     dispose() {
       if (ctx) { ctx.close().catch(() => {}); ctx = null; }
     },
@@ -2918,9 +3648,9 @@ function createClankAudio() {
 }
 
 // ---------------------------------------------------------------------------
-// Public Entry: startGatewayV4
+// Public Entry: startGatewayV5
 // ---------------------------------------------------------------------------
-export async function startGatewayV4(options = {}) {
+export async function startGatewayV5(options = {}) {
   const {
     builtinCarts = [],
     fusedPatchbay = null,
@@ -2965,6 +3695,13 @@ export async function startGatewayV4(options = {}) {
     btnRecord: document.getElementById('gw-record'),
     btnReplay: document.getElementById('gw-replay'),
     replayStatus: document.getElementById('gw-replay-status'),
+    // Arena HUD & STL export
+    arenaBar: document.getElementById('gw-arena-bar'),
+    arenaScore: document.getElementById('gw-arena-score'),
+    arenaOrbs: document.getElementById('gw-arena-orbs'),
+    arenaCombo: document.getElementById('gw-arena-combo'),
+    arenaMesh: document.getElementById('gw-arena-mesh'),
+    exportStl: document.getElementById('gw-export-stl'),
     // CAD HUD & Forge
     cadBar: document.getElementById('gw-cad-bar'),
     cadProg: document.getElementById('gw-cad-prog'),
@@ -2990,13 +3727,15 @@ export async function startGatewayV4(options = {}) {
     patchContact: document.getElementById('gw-patch-contact'),
     patchPen: document.getElementById('gw-patch-pen'),
     patchCerr: document.getElementById('gw-patch-cerr'),
-    // Live Shader Editor
+    // Live Shader Editor (WGSL + GLSL + Compute WGSL)
     shaderToggle: document.getElementById('gw-shader-toggle'),
     shaderDrawer: document.getElementById('gw-shader-drawer'),
     shaderWgslSize: document.getElementById('gw-shader-wgsl-size'),
     shaderGlslSize: document.getElementById('gw-shader-glsl-size'),
+    shaderComputeSize: document.getElementById('gw-shader-compute-size'),
     shaderWgsl: document.getElementById('gw-shader-wgsl'),
     shaderGlsl: document.getElementById('gw-shader-glsl'),
+    shaderCompute: document.getElementById('gw-shader-compute'),
     shaderCompile: document.getElementById('gw-shader-compile'),
     shaderReset: document.getElementById('gw-shader-reset'),
     shaderFxCrt: document.getElementById('gw-shader-fx-crt'),
@@ -3009,7 +3748,7 @@ export async function startGatewayV4(options = {}) {
     ttFork: document.getElementById('gw-tt-fork'),
     ttStatus: document.getElementById('gw-tt-status'),
     ttBranch: document.getElementById('gw-tt-branch'),
-    // Lockstep 32-Byte Peer Mirror + BroadcastChannel + WebRTC
+    // Lockstep 32-Byte Peer Mirror + BroadcastChannel + WebRTC + Live Room Relay
     lsToggle: document.getElementById('gw-ls-toggle'),
     lockstepDrawer: document.getElementById('gw-lockstep-drawer'),
     peerCanvas: document.getElementById('gw-peer-canvas'),
@@ -3018,6 +3757,11 @@ export async function startGatewayV4(options = {}) {
     lsBw: document.getElementById('gw-ls-bw'),
     lsJitter: document.getElementById('gw-ls-jitter'),
     lsBcast: document.getElementById('gw-ls-bcast'),
+    roomUrl: document.getElementById('gw-room-url'),
+    roomCode: document.getElementById('gw-room-code'),
+    roomConnect: document.getElementById('gw-room-connect'),
+    roomShare: document.getElementById('gw-room-share'),
+    roomStatus: document.getElementById('gw-room-status'),
     rtcOffer: document.getElementById('gw-rtc-offer'),
     rtcAnswer: document.getElementById('gw-rtc-answer'),
     rtcApply: document.getElementById('gw-rtc-apply'),
@@ -3099,6 +3843,11 @@ export async function startGatewayV4(options = {}) {
     rtcPc: null,
     rtcDc: null,
     rtcRole: null,
+    roomWs: null,
+    roomCode: '',
+    roomPeers: 0,
+    roomConnected: false,
+    roomUrl: DEFAULT_RELAY_URL,
   };
 
   const state = {
@@ -3111,6 +3860,7 @@ export async function startGatewayV4(options = {}) {
     px: 0,
     py: 0,
     pdown: 0,
+    keysMask: 0,
     aspect: 1.6,
     lastTime: performance.now(),
     planUsAvg: 0,
@@ -3271,8 +4021,10 @@ export async function startGatewayV4(options = {}) {
     const sh = cart?.shaders;
     if (ui.shaderWgslSize) ui.shaderWgslSize.textContent = sh && sh.wgslBytes ? `${sh.wgslBytes} B` : '0 B';
     if (ui.shaderGlslSize) ui.shaderGlslSize.textContent = sh && sh.glslBytes ? `${sh.glslBytes} B` : '0 B';
+    if (ui.shaderComputeSize) ui.shaderComputeSize.textContent = sh && sh.computeBytes ? `${sh.computeBytes} B` : '0 B';
     setCodeEl(ui.shaderWgsl, sh?.wgsl || '// Built-in host WGSL pipeline (no cartridge-exported custom WGSL)');
     setCodeEl(ui.shaderGlsl, sh?.glsl || '// Built-in host GLSL ES 3.00 pipeline (no cartridge-exported custom GLSL)');
+    setCodeEl(ui.shaderCompute, sh?.computeWgsl || '// No cartridge-exported custom compute WGSL');
     if (ui.shaderStatus) {
       ui.shaderStatus.textContent = sh ? 'Ready' : 'Built-in pipeline';
     }
@@ -3284,7 +4036,10 @@ export async function startGatewayV4(options = {}) {
       executor.selectCustomShader(cart?.id || '');
     }
     if (!cart?.shaders) return { ok: true, ms: 0, error: null };
-    const res = await executor.compileCustomShader(cart.id, cart.shaders.wgsl, cart.shaders.glsl, opts);
+    const res = await executor.compileCustomShader(cart.id, cart.shaders.wgsl, cart.shaders.glsl, {
+      ...opts,
+      computeWgsl: opts.computeWgsl !== undefined ? opts.computeWgsl : (cart.shaders.computeWgsl || ''),
+    });
     if (!res.ok) {
       if (ui.shaderStatus) ui.shaderStatus.textContent = `Error: ${(res.error || 'compile failed').slice(0, 140)}`;
       showError(res.error || 'Custom shader compilation failed');
@@ -3301,23 +4056,32 @@ export async function startGatewayV4(options = {}) {
       if (ui.shaderStatus) ui.shaderStatus.textContent = 'No custom shader pipe on this cartridge';
       return { ok: false, ms: 0, error: 'Switch to Shader Forge to live-edit shaders' };
     }
+    const computeWgsl = opts.computeWgsl !== undefined
+      ? String(opts.computeWgsl)
+      : (cart.shaders?.computeWgsl ?? cart.originalShaders.computeWgsl ?? '');
     const wgslBytes = textEncoder.encode(wgslSrc).byteLength;
     const glslBytes = textEncoder.encode(glslSrc).byteLength;
+    const computeBytes = textEncoder.encode(computeWgsl).byteLength;
     if (opts.populate) {
       setCodeEl(ui.shaderWgsl, wgslSrc);
       setCodeEl(ui.shaderGlsl, glslSrc);
+      setCodeEl(ui.shaderCompute, computeWgsl || '// No cartridge-exported custom compute WGSL');
     }
     if (ui.shaderWgslSize) ui.shaderWgslSize.textContent = `${wgslBytes} B`;
     if (ui.shaderGlslSize) ui.shaderGlslSize.textContent = `${glslBytes} B`;
+    if (ui.shaderComputeSize) ui.shaderComputeSize.textContent = `${computeBytes} B`;
 
-    const res = await executor.compileCustomShader(cart.id, wgslSrc, glslSrc, { force: opts.force !== false });
+    const res = await executor.compileCustomShader(cart.id, wgslSrc, glslSrc, {
+      force: opts.force !== false,
+      computeWgsl,
+    });
     if (!res.ok) {
       const msg = res.error || 'Custom shader compilation failed';
       if (ui.shaderStatus) ui.shaderStatus.textContent = `Error: ${msg.slice(0, 160)}`;
       showError(msg);
       return res;
     }
-    cart.shaders = { wgsl: wgslSrc, wgslBytes, glsl: glslSrc, glslBytes };
+    cart.shaders = { wgsl: wgslSrc, wgslBytes, glsl: glslSrc, glslBytes, computeWgsl, computeBytes };
     const prefix = opts.label ? `${opts.label} · ` : '';
     if (ui.shaderStatus) ui.shaderStatus.textContent = `${prefix}Compiled in ${res.ms.toFixed(1)} ms`;
     clearError();
@@ -3508,6 +4272,8 @@ export async function startGatewayV4(options = {}) {
     }
     const peer = ls.peerB;
     const pex = peer.cart.ex;
+    const pHasKeys = (peer.cart.desc.caps & CAP_KEYBOARD_INPUT) !== 0;
+    const pdownVal = pHasKeys ? ((d.pdown ? 1 : 0) | (d.keys ?? 0)) : (d.pdown ? 1 : 0);
     if (d.action) {
       pex.cart_action(
         peer.ctrlPtr, peer.ctrlElems, peer.statePtr, peer.stateElems,
@@ -3518,7 +4284,7 @@ export async function startGatewayV4(options = {}) {
       peer.ctrlPtr, peer.ctrlElems, peer.cmdPtr, peer.cmdElems,
       peer.statePtr, peer.stateElems, peer.auxPtr, peer.auxElems,
       peer.uniPtr, peer.uniElems,
-      d.unit, d.dt, ls.aspect, d.px, d.py, d.pdown, d.mode, d.p0, d.p1, d.light, 0,
+      d.unit, d.dt, ls.aspect, d.px, d.py, pdownVal, d.mode, d.p0, d.p1, d.light, 0,
     ) >>> 0;
     if (cc === 0) return;
 
@@ -3592,6 +4358,141 @@ export async function startGatewayV4(options = {}) {
       try {
         ls.rtcDc.send(pktBytes);
       } catch (_) {}
+    }
+    if (ls.roomWs && ls.roomWs.readyState === 1) {
+      try {
+        ls.roomWs.send(pktBytes);
+      } catch (_) {}
+    }
+  };
+
+  const sanitizeRoomCode = (raw) => {
+    const cleaned = String(raw || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+    return cleaned || 'ROOM42';
+  };
+
+  const updateRoomStatus = (msg) => {
+    if (ui.roomStatus) ui.roomStatus.textContent = msg;
+  };
+
+  const disconnectRoom = (statusMsg = 'Offline') => {
+    const ws = ls.roomWs;
+    ls.roomWs = null;
+    ls.roomConnected = false;
+    ls.roomPeers = 0;
+    if (ws) {
+      try { ws.onclose = null; ws.onerror = null; ws.onmessage = null; ws.onopen = null; ws.close(); } catch (_) {}
+    }
+    if (ui.roomConnect) {
+      ui.roomConnect.textContent = 'Join Room';
+      setToggleStyle(ui.roomConnect, false);
+    }
+    updateRoomStatus(statusMsg);
+  };
+
+  const connectRoom = async (rawCode) => {
+    if (typeof WebSocket !== 'function') {
+      updateRoomStatus('WebSocket unavailable');
+      return false;
+    }
+    const code = sanitizeRoomCode(rawCode ?? ui.roomCode?.value);
+    if (!ROOM_CODE_RE.test(code)) {
+      updateRoomStatus('Room code must be 3–24 chars (A-Z, 0-9, _, -)');
+      return false;
+    }
+    if (ui.roomCode) ui.roomCode.value = code;
+    const rawBase = (ui.roomUrl?.value || DEFAULT_RELAY_URL).trim().replace(/\/+$/, '');
+    const wsBase = rawBase.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://');
+    if (!/^wss?:\/\//i.test(wsBase)) {
+      updateRoomStatus('Invalid relay URL');
+      return false;
+    }
+
+    disconnectRoom('Connecting…');
+    ls.roomCode = code;
+    ls.roomUrl = rawBase;
+    if (!ls.active) {
+      await setLockstepActive(true);
+    }
+
+    const wsUrl = `${wsBase}/room/${code}`;
+    let ws;
+    try {
+      ws = new WebSocket(wsUrl);
+    } catch (err) {
+      updateRoomStatus(`WS error: ${err?.message || err}`);
+      return false;
+    }
+    ws.binaryType = 'arraybuffer';
+    ls.roomWs = ws;
+    if (ui.roomConnect) {
+      ui.roomConnect.textContent = 'Leave Room';
+      setToggleStyle(ui.roomConnect, true);
+    }
+
+    ws.onopen = () => {
+      if (ls.roomWs !== ws) return;
+      ls.roomConnected = true;
+      ls.roomPeers = Math.max(1, ls.roomPeers);
+      updateRoomStatus(`Live · ${ls.roomPeers} peer${ls.roomPeers === 1 ? '' : 's'}`);
+      try {
+        if (active) {
+          ws.send(JSON.stringify({ type: 'hello', cart: active.cart.id, mode: state.mode, seed: state.seed }));
+        }
+      } catch (_) {}
+      announce(`Joined lockstep room ${code}`);
+    };
+    ws.onmessage = (ev) => {
+      if (ls.roomWs !== ws) return;
+      if (ev.data instanceof ArrayBuffer && ev.data.byteLength === LOCKSTEP_PACKET_BYTES) {
+        if (!ls.active) {
+          setLockstepActive(true).catch(() => {});
+        }
+        handleRemoteLockstepPacket(ev.data, 'ROOM');
+        return;
+      }
+      if (typeof ev.data === 'string') {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.type === 'welcome' || msg.type === 'peer_joined' || msg.type === 'peer_left') {
+            if (typeof msg.peers === 'number' && Number.isFinite(msg.peers)) {
+              ls.roomPeers = msg.peers;
+            }
+            updateRoomStatus(`Live · ${ls.roomPeers} peer${ls.roomPeers === 1 ? '' : 's'}`);
+          } else if (msg.type === 'error') {
+            updateRoomStatus(`Relay err: ${msg.reason || 'rejected'}`);
+          }
+        } catch (_) {}
+      }
+    };
+    ws.onerror = () => {
+      if (ls.roomWs !== ws) return;
+      updateRoomStatus('Relay error');
+    };
+    ws.onclose = () => {
+      if (ls.roomWs !== ws) return;
+      disconnectRoom('Disconnected');
+    };
+    return true;
+  };
+
+  const copyRoomLink = async () => {
+    const code = sanitizeRoomCode(ui.roomCode?.value || ls.roomCode || 'ROOM42');
+    if (!ROOM_CODE_RE.test(code)) {
+      updateRoomStatus('Invalid room code');
+      return;
+    }
+    if (ui.roomCode) ui.roomCode.value = code;
+    ls.roomCode = code;
+    try {
+      const url = new URL(location.href);
+      url.searchParams.set('room', code);
+      history.replaceState(null, '', url.toString());
+      try { await navigator.clipboard?.writeText(url.toString()); } catch (_) {}
+      updateRoomStatus(`Link copied (?room=${code})`);
+      announce(`Copied live room link for ${code}`);
+    } catch (err) {
+      updateRoomStatus(`Copy failed: ${err?.message || err}`);
     }
   };
 
@@ -3692,6 +4593,7 @@ export async function startGatewayV4(options = {}) {
       ls.bcastOn = false;
       setToggleStyle(ui.lsBcast, false);
       if (ui.lsBcast) ui.lsBcast.textContent = 'BroadcastChannel: Off';
+      disconnectRoom('Offline');
       if (ui.lsStatus) ui.lsStatus.textContent = 'Off';
       if (ui.lsHashes) ui.lsHashes.textContent = 'A: — · B: —';
 
@@ -3819,7 +4721,7 @@ export async function startGatewayV4(options = {}) {
       const pc = new RTCPeerConnection({ iceServers: [] });
       ls.rtcPc = pc;
       ls.rtcRole = 'offer';
-      const dc = pc.createDataChannel('gw4-lockstep', { ordered: true });
+      const dc = pc.createDataChannel('gw5-lockstep', { ordered: true });
       bindRtcChannel(dc);
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
@@ -4066,6 +4968,8 @@ export async function startGatewayV4(options = {}) {
       ui.cadDrawer.classList.add('hidden');
       setToggleStyle(ui.cadForgeToggle, false);
     }
+    const isArena = (cart.desc.kind === CART_KIND_INDEXED_MESH) || ((cart.desc.caps & CAP_AUDIO_BUS) !== 0);
+    if (ui.arenaBar) ui.arenaBar.classList.toggle('hidden', !isArena);
     if (isSwap) state.hotSwaps += 1;
     if (ui.swaps) ui.swaps.textContent = String(state.hotSwaps);
 
@@ -4153,7 +5057,7 @@ export async function startGatewayV4(options = {}) {
     announce(`Recovered GPU device (generation ${nextDev})`);
   };
 
-  const updateHudForFrame = (slot, cmdView, uniF, hashStr, tape, memBuf) => {
+  const updateHudForFrame = (slot, cmdView, uniF, hashStr, tape, memBuf, opts = {}) => {
     const { cart, ctrlPtr, ctrlElems, auxPtr, auxElems } = slot;
     const curCtrl = new Uint32Array(memBuf, ctrlPtr, ctrlElems);
     if (ui.planUs) ui.planUs.textContent = `${state.planUsAvg.toFixed(state.planUsAvg < 10 ? 2 : 0)} µs`;
@@ -4175,6 +5079,25 @@ export async function startGatewayV4(options = {}) {
       if (ui.cadFirst) ui.cadFirst.textContent = uniF[21] >= 65535 ? 'Clear' : `s=${Math.round(uniF[21])} (${Math.round(uniF[21]) * CAD_SWEEP_STEP})`;
       const activeSample = Math.max(0, Math.min(100, Math.round(progInt / CAD_SWEEP_STEP)));
       updateTimelineUI(memBuf, auxPtr, auxElems, activeSample);
+    }
+    const isArena = (cart.desc.kind === CART_KIND_INDEXED_MESH) || ((cart.desc.caps & CAP_AUDIO_BUS) !== 0);
+    if (isArena && auxElems >= ARENA_BUS_OFF + 12) {
+      const auxF = new Float32Array(memBuf, auxPtr, auxElems);
+      const score = Math.round(auxF[ARENA_BUS_OFF]);
+      const orbs = Math.round(auxF[ARENA_BUS_OFF + 1]);
+      const orbsTotal = Math.round(auxF[ARENA_BUS_OFF + 2]);
+      const combo = Math.round(auxF[ARENA_BUS_OFF + 3]);
+      const soundMask = Math.round(auxF[ARENA_BUS_OFF + 6]);
+      const soundInt = auxF[ARENA_BUS_OFF + 7];
+      const vertCount = Math.round(auxF[ARENA_BUS_OFF + 8]);
+      const triCount = Math.round(auxF[ARENA_BUS_OFF + 9]);
+      if (ui.arenaScore) ui.arenaScore.textContent = `${score}`;
+      if (ui.arenaOrbs) ui.arenaOrbs.textContent = `${orbs} / ${orbsTotal}`;
+      if (ui.arenaCombo) ui.arenaCombo.textContent = `${combo}x`;
+      if (ui.arenaMesh) ui.arenaMesh.textContent = `${vertCount} v / ${triCount} t`;
+      if (!opts.suppressAudio && soundMask > 0) {
+        clank.playArenaMask(soundMask, soundInt);
+      }
     }
     if (ui.tape && tape !== state.lastTape) {
       ui.tape.textContent = tape;
@@ -4236,7 +5159,7 @@ export async function startGatewayV4(options = {}) {
     const postMem = ex.memory.buffer;
     const postCmd = new Uint32Array(postMem, cmdPtr, cmdElems);
     const postUniF = new Float32Array(postMem, uniPtr, UNIFORM_LEN);
-    updateHudForFrame(active, postCmd, postUniF, hashStr, tape, postMem);
+    updateHudForFrame(active, postCmd, postUniF, hashStr, tape, postMem, { suppressAudio: true });
     updateTimeTravelUI();
     refreshSemanticDrawer(true);
   };
@@ -4273,6 +5196,8 @@ export async function startGatewayV4(options = {}) {
     const { cart, ctrlPtr, ctrlElems, cmdPtr, cmdElems, statePtr, stateElems, auxPtr, auxElems, uniPtr, uniElems } = active;
     const ex = cart.ex;
     const gpuCompute = getActiveGpuFlag();
+    const hasKeys = (cart.desc.caps & CAP_KEYBOARD_INPUT) !== 0;
+    const activeKeys = hasKeys ? (state.keysMask & 0x7e) : 0;
     const stepDt = Math.fround(dt);
     const pendingAct = state.pendingAction;
     state.pendingAction = null;
@@ -4289,19 +5214,22 @@ export async function startGatewayV4(options = {}) {
         p0: state.p0,
         p1: state.p1,
         mode: state.mode,
-        pdown: state.pdown,
+        pdown: state.pdown ? 1 : 0,
+        keys: activeKeys,
         light: state.light ? 1 : 0,
         unit: state.unit,
         action: pendingAct,
       });
       const decoded = decodeInputPacket32(pktBytes);
+      const effectivePdown = hasKeys ? ((decoded.pdown ? 1 : 0) | (decoded.keys ?? 0)) : (decoded.pdown ? 1 : 0);
       inEvt = {
         dt: decoded.dt,
         unit: Math.min(decoded.unit, cart.desc.maxCpuUnits),
         aspect: ls.aspect,
         px: decoded.px,
         py: decoded.py,
-        pdown: decoded.pdown,
+        pdown: effectivePdown,
+        keys: decoded.keys ?? 0,
         mode: decoded.mode,
         p0: decoded.p0,
         p1: decoded.p1,
@@ -4311,13 +5239,15 @@ export async function startGatewayV4(options = {}) {
       };
       ls.seq = (ls.seq + 1) & 0xffff;
     } else {
+      const effectivePdown = hasKeys ? ((state.pdown ? 1 : 0) | activeKeys) : (state.pdown ? 1 : 0);
       inEvt = {
         dt: stepDt,
         unit: state.unit,
         aspect: state.aspect,
         px: state.px,
         py: state.py,
-        pdown: state.pdown,
+        pdown: effectivePdown,
+        keys: activeKeys,
         mode: state.mode,
         p0: state.p0,
         p1: state.p1,
@@ -4506,7 +5436,7 @@ export async function startGatewayV4(options = {}) {
   if (!executor) throw new Error('No supported canvas renderer available');
   if (ui.backend) ui.backend.textContent = executor.name;
 
-  // Pointer events
+  // Pointer & Keyboard events
   const pointerToWorld = (ev) => {
     const r = canvas.getBoundingClientRect();
     state.px = (((ev.clientX - r.left) / Math.max(1, r.width)) * 2 - 1) * state.aspect;
@@ -4522,6 +5452,43 @@ export async function startGatewayV4(options = {}) {
     }
   });
   window.addEventListener('pointerup', () => { state.pdown = 0; });
+
+  const KEY_CODE_BITS = {
+    KeyW: INPUT_KEY_UP,
+    ArrowUp: INPUT_KEY_UP,
+    KeyS: INPUT_KEY_DOWN,
+    ArrowDown: INPUT_KEY_DOWN,
+    KeyA: INPUT_KEY_LEFT,
+    ArrowLeft: INPUT_KEY_LEFT,
+    KeyD: INPUT_KEY_RIGHT,
+    ArrowRight: INPUT_KEY_RIGHT,
+    Space: INPUT_KEY_JUMP,
+    ShiftLeft: INPUT_KEY_BOOST,
+    ShiftRight: INPUT_KEY_BOOST,
+  };
+  const PREVENT_DEFAULT_CODES = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space']);
+  const isTextEntryFocused = () => {
+    const el = document.activeElement;
+    if (!el) return false;
+    const tag = el.tagName;
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(el.isContentEditable);
+  };
+  window.addEventListener('keydown', (ev) => {
+    if (isTextEntryFocused()) return;
+    const bit = KEY_CODE_BITS[ev.code];
+    if (!bit) return;
+    const hasKeys = Boolean(active && ((active.cart.desc.caps & CAP_KEYBOARD_INPUT) !== 0));
+    if (hasKeys && PREVENT_DEFAULT_CODES.has(ev.code)) {
+      ev.preventDefault();
+    }
+    state.keysMask |= bit;
+  });
+  window.addEventListener('keyup', (ev) => {
+    const bit = KEY_CODE_BITS[ev.code];
+    if (!bit) return;
+    state.keysMask &= ~bit;
+  });
+  window.addEventListener('blur', () => { state.keysMask = 0; });
 
   // Cartridge switcher buttons & custom WASM upload
   for (const btn of ui.cartButtons) {
@@ -4632,8 +5599,12 @@ export async function startGatewayV4(options = {}) {
     if (tapeEvents.length === 0) {
       unitVal = state.unit;
       aspectVal = ls.active ? ls.aspect : state.aspect;
+      const hasKeys = (active.cart.desc.caps & CAP_KEYBOARD_INPUT) !== 0;
       tapeEvents = [];
       for (let t = 0; t < 24; t++) {
+        const keyMask = hasKeys
+          ? ((t >= 2 && t <= 14 ? INPUT_KEY_UP : 0) | (t >= 6 && t <= 12 ? INPUT_KEY_RIGHT : 0) | (t === 10 ? INPUT_KEY_JUMP : 0))
+          : 0;
         tapeEvents.push({
           dt: Math.fround(0.016),
           mode: state.mode,
@@ -4642,7 +5613,7 @@ export async function startGatewayV4(options = {}) {
           p1: state.p1,
           px: Math.sin(t * 0.35) * 0.35,
           py: Math.cos(t * 0.25) * 0.25,
-          pdown: (t >= 5 && t <= 10) ? 1 : 0,
+          pdown: ((t >= 5 && t <= 10) ? 1 : 0) | keyMask,
           light: state.light ? 1 : 0,
           action: t === 8 ? { px: 0.0, py: 0.0, str: 2.4, rad: 0.9 } : null,
         });
@@ -4677,7 +5648,7 @@ export async function startGatewayV4(options = {}) {
       if (active && active.cart === cart) cart.ex.cart_retire_fence(ctrlPtr, ctrlElems, ep, dg, ser);
     }, { overlay: false });
     const postMem = cart.ex.memory.buffer;
-    updateHudForFrame(active, new Uint32Array(postMem, cmdPtr, cmdElems), new Float32Array(postMem, uniPtr, UNIFORM_LEN), hashStr, tape, postMem);
+    updateHudForFrame(active, new Uint32Array(postMem, cmdPtr, cmdElems), new Float32Array(postMem, uniPtr, UNIFORM_LEN), hashStr, tape, postMem, { suppressAudio: true });
     refreshSemanticDrawer(true);
   });
 
@@ -4715,15 +5686,57 @@ export async function startGatewayV4(options = {}) {
   ui.audioToggle?.addEventListener('click', () => {
     const on = clank.setEnabled(!clank.isEnabled());
     setToggleStyle(ui.audioToggle, on);
-    ui.audioToggle.textContent = on ? 'Clank Audio: On' : 'Clank Audio: Off';
+    ui.audioToggle.textContent = on ? 'Audio: On' : 'Audio: Off';
   });
 
-  // Live Shader Editor drawer & controls
+  // Binary .STL export from active indexed mesh
+  ui.exportStl?.addEventListener('click', () => {
+    if (!active || active.auxElems < ARENA_BUS_OFF + 10) {
+      showError('Active cartridge does not expose an indexed mesh to export');
+      return;
+    }
+    try {
+      const auxF = new Float32Array(active.cart.ex.memory.buffer, active.auxPtr, active.auxElems);
+      const vertCount = Math.max(0, Math.round(auxF[ARENA_BUS_OFF + 8]));
+      const triCount = Math.max(0, Math.round(auxF[ARENA_BUS_OFF + 9]));
+      if (vertCount === 0 || triCount === 0) {
+        showError('Arena mesh is empty — nothing to export');
+        return;
+      }
+      const stlBuf = buildBinaryStlFromAux(auxF, vertCount, triCount * 3);
+      const blob = new Blob([stlBuf], { type: 'model/stl' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `blood_gateway_v5_${active.cart.id}.stl`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      announce(`Exported ${triCount} triangles (${stlBuf.byteLength} bytes) to STL`);
+    } catch (err) {
+      showError(`STL export failed: ${err?.message || err}`);
+    }
+  });
+
+  // Live Shader Editor drawer & controls (WGSL + GLSL + Compute WGSL)
+  const getEditableComputeWgsl = () => {
+    const orig = active?.cart?.originalShaders;
+    if (!orig) return '';
+    const raw = getCodeEl(ui.shaderCompute);
+    const trimmed = raw.trim();
+    if (!trimmed) return '';
+    if (orig.computeBytes === 0 && trimmed.startsWith('// No cartridge-exported')) return '';
+    return raw;
+  };
   ui.shaderToggle?.addEventListener('click', () => {
     toggleDrawer(ui.shaderToggle, ui.shaderDrawer, () => updateShaderInspector(active?.cart));
   });
   ui.shaderCompile?.addEventListener('click', () => {
-    applyLiveShaderEdit(getCodeEl(ui.shaderWgsl), getCodeEl(ui.shaderGlsl), { force: true }).catch((err) => {
+    applyLiveShaderEdit(getCodeEl(ui.shaderWgsl), getCodeEl(ui.shaderGlsl), {
+      computeWgsl: getEditableComputeWgsl(),
+      force: true,
+    }).catch((err) => {
       showError(err?.message || String(err));
     });
   });
@@ -4733,7 +5746,12 @@ export async function startGatewayV4(options = {}) {
       if (ui.shaderStatus) ui.shaderStatus.textContent = 'No custom shader pipe on this cartridge';
       return;
     }
-    applyLiveShaderEdit(orig.wgsl, orig.glsl, { populate: true, force: true, label: 'Reset' }).catch((err) => {
+    applyLiveShaderEdit(orig.wgsl, orig.glsl, {
+      computeWgsl: orig.computeWgsl || '',
+      populate: true,
+      force: true,
+      label: 'Reset',
+    }).catch((err) => {
       showError(err?.message || String(err));
     });
   });
@@ -4745,7 +5763,12 @@ export async function startGatewayV4(options = {}) {
     }
     const wgslFx = transformWgslFx(orig.wgsl, 'crt');
     const glslFx = transformGlslFx(orig.glsl, 'crt');
-    applyLiveShaderEdit(wgslFx, glslFx, { populate: true, force: true, label: 'CRT + Pulse FX' }).catch((err) => {
+    applyLiveShaderEdit(wgslFx, glslFx, {
+      computeWgsl: active?.cart?.shaders?.computeWgsl ?? orig.computeWgsl ?? '',
+      populate: true,
+      force: true,
+      label: 'CRT + Pulse FX',
+    }).catch((err) => {
       showError(err?.message || String(err));
     });
   });
@@ -4757,7 +5780,12 @@ export async function startGatewayV4(options = {}) {
     }
     const wgslFx = transformWgslFx(orig.wgsl, 'invert');
     const glslFx = transformGlslFx(orig.glsl, 'invert');
-    applyLiveShaderEdit(wgslFx, glslFx, { populate: true, force: true, label: 'Neon Invert FX' }).catch((err) => {
+    applyLiveShaderEdit(wgslFx, glslFx, {
+      computeWgsl: active?.cart?.shaders?.computeWgsl ?? orig.computeWgsl ?? '',
+      populate: true,
+      force: true,
+      label: 'Neon Invert FX',
+    }).catch((err) => {
       showError(err?.message || String(err));
     });
   });
@@ -4773,7 +5801,7 @@ export async function startGatewayV4(options = {}) {
   });
   ui.ttFork?.addEventListener('click', forkBranchHere);
 
-  // Lockstep 32-Byte Peer Mirror + BroadcastChannel + WebRTC controls
+  // Lockstep 32-Byte Peer Mirror + BroadcastChannel + WebRTC + Live Room Relay controls
   ui.lsToggle?.addEventListener('click', () => {
     setLockstepActive(!ls.active).catch((err) => showError(err?.message || String(err)));
   });
@@ -4783,6 +5811,14 @@ export async function startGatewayV4(options = {}) {
       ui.lsStatus.textContent = ui.lsJitter.checked ? `DELAYED (${LOCKSTEP_JITTER_TICKS}t)` : (ls.drifts > 0 ? `DRIFT (${ls.drifts})` : 'LOCKED · 0 drift');
     }
   });
+  ui.roomConnect?.addEventListener('click', () => {
+    if (ls.roomWs && (ls.roomWs.readyState === WebSocket.OPEN || ls.roomWs.readyState === WebSocket.CONNECTING)) {
+      disconnectRoom('Offline');
+    } else {
+      connectRoom(ui.roomCode?.value || 'ROOM42').catch((err) => showError(err?.message || String(err)));
+    }
+  });
+  ui.roomShare?.addEventListener('click', copyRoomLink);
   ui.rtcOffer?.addEventListener('click', rtcCreateOffer);
   ui.rtcAnswer?.addEventListener('click', rtcAcceptOfferAndAnswer);
   ui.rtcApply?.addEventListener('click', rtcApplyAnswer);
@@ -4848,12 +5884,12 @@ export async function startGatewayV4(options = {}) {
     announce('Reverted CAD assembly to built-in preset');
   });
 
-  // URL #gw4= sharing
+  // URL #gw5= sharing (backward-compatible reading #gw4= / #gw3=)
   ui.shareUrl?.addEventListener('click', async () => {
     if (!active) return;
     try {
       const payload = {
-        v: 4,
+        v: 5,
         cart: active.cart.id,
         mode: state.mode,
         unit: state.unit,
@@ -4871,10 +5907,14 @@ export async function startGatewayV4(options = {}) {
         if (active.cart.shaders.glsl !== active.cart.originalShaders.glsl) {
           payload.customGlsl = active.cart.shaders.glsl;
         }
+        if ((active.cart.shaders.computeWgsl || '') !== (active.cart.originalShaders.computeWgsl || '')) {
+          payload.customComputeWgsl = active.cart.shaders.computeWgsl || '';
+        }
       }
       const encoded = await encodeShareState(payload);
-      const nextHash = `${HASH_PREFIX}${encoded}`;
-      history.replaceState(null, '', nextHash);
+      const nextUrl = new URL(location.href);
+      nextUrl.hash = `${HASH_PREFIX}${encoded}`;
+      history.replaceState(null, '', nextUrl.toString());
       try { await navigator.clipboard?.writeText(location.href); } catch (_) {}
       if (ui.shareStatus) ui.shareStatus.textContent = `Shared ${encoded.length} B`;
       announce(`Share link updated (${encoded.length} bytes)`);
@@ -4892,12 +5932,12 @@ export async function startGatewayV4(options = {}) {
     stepAndRender(0.016, true, { skipSnapshot: true });
   });
 
-  // Parse optional #gw4= or legacy #gw3= initial share state before booting first cartridge
+  // Parse optional #gw5=, #gw4=, or legacy #gw3= initial share state before booting first cartridge
   let shared = null;
   try {
     shared = await decodeShareState(location.hash);
   } catch (err) {
-    console.warn('Ignoring invalid #gw4=/#gw3= share hash:', err);
+    console.warn('Ignoring invalid #gw5=/#gw4=/#gw3= share hash:', err);
   }
 
   const firstId = (shared?.cart && builtinCarts.some((c) => c.id === shared.cart))
@@ -4948,17 +5988,42 @@ export async function startGatewayV4(options = {}) {
           console.warn('Failed to restore shared CAD JSON:', err);
         }
       }
-      if ((typeof shared.customWgsl === 'string' || typeof shared.customGlsl === 'string') && active.cart.originalShaders) {
+      if (
+        (typeof shared.customWgsl === 'string'
+          || typeof shared.customGlsl === 'string'
+          || typeof shared.customComputeWgsl === 'string')
+        && active.cart.originalShaders
+      ) {
         const nextWgsl = typeof shared.customWgsl === 'string' ? shared.customWgsl : active.cart.originalShaders.wgsl;
         const nextGlsl = typeof shared.customGlsl === 'string' ? shared.customGlsl : active.cart.originalShaders.glsl;
-        await applyLiveShaderEdit(nextWgsl, nextGlsl, { populate: true, force: true, label: 'Shared URL' });
+        const nextCompute = typeof shared.customComputeWgsl === 'string'
+          ? shared.customComputeWgsl
+          : (active.cart.originalShaders.computeWgsl || '');
+        await applyLiveShaderEdit(nextWgsl, nextGlsl, {
+          computeWgsl: nextCompute,
+          populate: true,
+          force: true,
+          label: 'Shared URL',
+        });
       }
       stepAndRender(0.016, true, { manualStep: true });
       if (ui.shareStatus) ui.shareStatus.textContent = 'Restored';
     } catch (err) {
-      console.warn('Error restoring #gw4=/#gw3= share state:', err);
+      console.warn('Error restoring #gw5=/#gw4=/#gw3= share state:', err);
     }
   }
+
+  // Auto-join Cloudflare DO Live Room when ?room=CODE is present
+  try {
+    const roomParam = new URLSearchParams(location.search).get('room');
+    if (roomParam) {
+      const normalized = roomParam.trim().toUpperCase();
+      if (ROOM_CODE_RE.test(normalized)) {
+        if (ui.roomCode) ui.roomCode.value = normalized;
+        connectRoom(normalized).catch(() => {});
+      }
+    }
+  } catch (_) {}
 
   const frame = (now) => {
     const dt = Math.min(0.05, Math.max(0.001, (now - state.lastTime) / 1000));
@@ -4974,19 +6039,22 @@ export async function startGatewayV4(options = {}) {
     hotSwapTo,
     setPatchbayActive,
     setLockstepActive,
+    connectRoom,
+    disconnectRoom,
     scrubToSnapshot,
     forkBranchHere,
     buildSemanticTree,
+    buildBinaryStlFromAux,
     compileCadWorkshopJsonToF32,
     encodeInputPacket32,
     decodeInputPacket32,
   };
 }
 
-const __GW4_PAYLOADS__ = /*__GW4_WASM_PAYLOADS__*/;
-startGatewayV4({
-  builtinCarts: __GW4_PAYLOADS__.builtinCarts,
-  fusedPatchbay: __GW4_PAYLOADS__.fusedPatchbay,
+const __GW5_PAYLOADS__ = /*__GW5_WASM_PAYLOADS__*/;
+startGatewayV5({
+  builtinCarts: __GW5_PAYLOADS__.builtinCarts,
+  fusedPatchbay: __GW5_PAYLOADS__.fusedPatchbay,
 }).catch((err) => {
   const el = document.getElementById('gw-error');
   if (el) {

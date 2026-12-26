@@ -24,16 +24,43 @@ priv fn write_sample_semantic(mut buf: [u8]) -> u32 needs { SceneSink } {
     SceneSink.end_doc(mut buf, p)
 }
 
-test "abi v3 constants and refinement types validate bounds" {
-    assert ABI_MAGIC == 0x4757_5633u32
-    assert ABI_VERSION == 3u32
+test "abi v4 constants and refinement types validate bounds" {
+    assert ABI_MAGIC == 0x4757_5634u32
+    assert ABI_VERSION == 4u32
     assert CART_KIND_CUSTOM_SHADER == 5u32
+    assert CART_KIND_INDEXED_MESH == 6u32
+    assert CMD_DRAW_INDEXED == 10u32
+    assert BUF_MESH_VERTS == 6u32
+    assert BUF_MESH_INDICES == 7u32
+    assert BUF_CUSTOM_STORAGE_A == 8u32
+    assert BUF_CUSTOM_STORAGE_B == 9u32
+    assert PIPE_RENDER_INDEXED_MESH == 60u32
     assert PIPE_RENDER_CUSTOM_FS == 100u32
+    assert PIPE_CUSTOM_COMPUTE == 101u32
     assert CAP_CUSTOM_SHADER == 8u32
     assert CAP_SEMANTIC_TREE == 16u32
     assert CAP_PATCH_PRODUCER == 32u32
     assert CAP_PATCH_CONSUMER == 64u32
     assert CAP_DYNAMIC_ASSEMBLY == 128u32
+    assert CAP_CUSTOM_COMPUTE == 256u32
+    assert CAP_INDEXED_MESH == 512u32
+    assert CAP_AUDIO_BUS == 1024u32
+    assert CAP_KEYBOARD_INPUT == 2048u32
+    assert ARENA_BUS_OFF == 24000
+    assert SND_BUMP == 1u32
+    assert SND_ORB == 2u32
+    assert SND_JUMP == 4u32
+    assert SND_FALL == 8u32
+    assert SND_STAGE_CLEAR == 16u32
+
+    let mask: u32 = INPUT_PTR_DOWN | INPUT_KEY_UP | INPUT_KEY_LEFT | INPUT_KEY_JUMP | INPUT_KEY_BOOST
+    assert input_has(mask, INPUT_PTR_DOWN)
+    assert input_has(mask, INPUT_KEY_UP)
+    assert !input_has(mask, INPUT_KEY_DOWN)
+    assert input_has(mask, INPUT_KEY_LEFT)
+    assert !input_has(mask, INPUT_KEY_RIGHT)
+    assert input_has(mask, INPUT_KEY_JUMP)
+    assert input_has(mask, INPUT_KEY_BOOST)
 
     assert RingSlot.check(0u32) is .Some(_)
     assert RingSlot.check(2u32) is .Some(_)
@@ -44,14 +71,14 @@ test "abi v3 constants and refinement types validate bounds" {
     assert CartMode.check(3u32) is .None
 
     assert CmdOp.check(1u32) is .Some(_)
-    assert CmdOp.check(9u32) is .Some(_)
+    assert CmdOp.check(10u32) is .Some(_)
     assert CmdOp.check(0u32) is .None
-    assert CmdOp.check(10u32) is .None
+    assert CmdOp.check(11u32) is .None
 
     assert CartKind.check(1u32) is .Some(_)
-    assert CartKind.check(5u32) is .Some(_)
+    assert CartKind.check(6u32) is .Some(_)
     assert CartKind.check(0u32) is .None
-    assert CartKind.check(6u32) is .None
+    assert CartKind.check(7u32) is .None
 
     assert align_up_u32(96u32, 256u32) == 256u32
     assert align_up_u32(256u32, 256u32) == 256u32
@@ -61,8 +88,8 @@ test "abi v3 constants and refinement types validate bounds" {
     let dlen: u32 = write_desc(
         mut desc,
         5u32,
-        CART_KIND_CUSTOM_SHADER,
-        CAP_CUSTOM_SHADER | CAP_SEMANTIC_TREE,
+        CART_KIND_INDEXED_MESH,
+        CAP_INDEXED_MESH | CAP_AUDIO_BUS | CAP_KEYBOARD_INPUT,
         1u32,
         1u32,
         1u32,
@@ -76,24 +103,30 @@ test "abi v3 constants and refinement types validate bounds" {
     )
     assert dlen == 16u32
     assert desc[0] == ABI_MAGIC
-    assert desc[1] == 3u32
-    assert desc[3] == 5u32
-    assert desc[4] == 24u32
+    assert desc[1] == 4u32
+    assert desc[3] == 6u32
+    assert desc[4] == 3584u32
     assert desc[15] == CMD_MAGIC
 }
 
-test "GpuSink StrictCheck middleware validates command stream" {
+test "GpuSink StrictCheck middleware validates command stream and CMD_DRAW_INDEXED" {
     provide { GpuSink.CmdStream, GpuSink.StrictCheck } {
         let cmd: [u32; 256] = [0u32; 256]
         let cc: u32 = 0u32
         cc = GpuSink.emit(mut cmd, cc, CMD_BEGIN_FRAME, 1u32, 1u32, 1u32, 0u32, 0u32, 0u32, 0u32)
         cc = GpuSink.emit(mut cmd, cc, CMD_UPLOAD_BUFFER, BUF_UNIFORM_RING, 0u32, SRC_UNIFORMS, 0u32, UNIFORM_BYTES, 0u32, 0u32)
+        cc = GpuSink.emit(mut cmd, cc, CMD_DRAW_INDEXED, PIPE_RENDER_INDEXED_MESH, 24u32, 36u32, 0u32, 0u32, 0u32, 0u32)
         cc = GpuSink.emit(mut cmd, cc, CMD_SUBMIT_FENCE, 1u32, 1u32, 1u32, 0u32, 1u32, 0u32, 0u32)
         GpuSink.finish(mut cmd, cc, UNIFORM_BYTES, 0u32, 1u32, 1u32, 0u32)
         assert cmd[0] == CMD_MAGIC
         assert cmd[1] == CMD_VERSION
-        assert cmd[2] == 3u32
+        assert cmd[2] == 4u32
         assert cmd[3] == UNIFORM_BYTES
+        let draw_base: u64 = CMD_HDR_LEN + 2 * CMD_STRIDE
+        assert cmd[draw_base] == CMD_DRAW_INDEXED
+        assert cmd[draw_base + 1] == PIPE_RENDER_INDEXED_MESH
+        assert cmd[draw_base + 2] == 24u32
+        assert cmd[draw_base + 3] == 36u32
     }
 }
 

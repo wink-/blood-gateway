@@ -24,9 +24,9 @@ test "sdf descriptor and meta json" {
     let desc: [u32; 16] = [0u32; 16]
     let meta: [u8; 512] = [0u8; 512]
     assert cart_desc(mut desc) == 16u32
-    assert desc[0] == 0x4757_5633u32
+    assert desc[0] == 0x4757_5634u32
     assert desc[0] == gw_abi.ABI_MAGIC
-    assert desc[1] == 3u32
+    assert desc[1] == 4u32
     assert desc[1] == gw_abi.ABI_VERSION
     assert desc[2] == 2u32
     assert desc[3] == gw_abi.CART_KIND_SDF

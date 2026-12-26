@@ -17,7 +17,7 @@ priv fn put_str(mut out: [u8], pos: u64, s: str, write: bool) -> u64 {
 priv fn emit_wgsl(mut out: [u8], write: bool) -> u64 {
     let p: u64 = 0
     p = put_str(mut out, p, "struct FrameUniforms{meta0:vec4f,meta1:vec4f,meta2:vec4f,meta3:vec4f,meta4:vec4f,meta5:vec4f};\n", write)
-    p = put_str(mut out, p, "@group(0) @binding(0) var<uniform> u:FrameUniforms;\n@group(0) @binding(1) var<storage,read> scene:array<vec4f>;\n", write)
+    p = put_str(mut out, p, "@group(0) @binding(0) var<uniform> u:FrameUniforms;\n@group(0) @binding(1) var<storage,read> scene:array<vec4f>;\n@group(0) @binding(2) var<storage,read> computeField:array<vec4f>;\n", write)
     p = put_str(mut out, p, "struct VsOut{@builtin(position) pos:vec4f,@location(0) uv:vec2f};\n", write)
     p = put_str(mut out, p, "@vertex fn vs_main(@builtin(vertex_index) vi:u32)->VsOut{let p=vec2f(f32((vi<<1u)&2u)*2.0-1.0,f32(vi&2u)*2.0-1.0);return VsOut(vec4f(p,0.0,1.0),p);}\n", write)
     p = put_str(mut out, p, "fn r2(p:vec2f,a:f32)->vec2f{let c=cos(a);let s=sin(a);return vec2f(p.x*c-p.y*s,p.x*s+p.y*c);}\n", write)
@@ -40,16 +40,17 @@ priv fn emit_wgsl(mut out: [u8], write: bool) -> u64 {
     p = put_str(mut out, p, "let dn=exp(-length(p)*0.72)*(0.04+0.08*sw+hl*(0.9+sk))*dt;ac+=mix(scene[14].xyz,scene[15].xyz,0.5+0.5*sin(sw*2.0+p.y))*dn;ws+=dn;tr+=dt;}", write)
     p = put_str(mut out, p, "return select(bg+ac*(1.35+0.6*sk),mix(bg,ac/(ws+1e-4),clamp(ws*1.45,0.0,0.92)),lt);}\n", write)
     p = put_str(mut out, p, "@fragment fn fs_main(i:VsOut)->@location(0) vec4f{let m=i32(u.meta1.z+0.5);let st=clamp(i32(u.meta1.w+0.5),24,128);let lt=u.meta3.w>0.5;", write)
+    p = put_str(mut out, p, "let uv=saturate(i.uv*0.5+0.5);let cf=computeField[clamp(u32(uv.y*63.0),0u,63u)*64u+clamp(u32(uv.x*63.0),0u,63u)];let cTint=mix(scene[14].xyz,scene[15].xyz,cf.w);let cAmt=clamp(cf.z*0.18+abs(cf.x)*0.14,0.0,0.36);", write)
     p = put_str(mut out, p, "let ro=u.meta4.xyz;let sk=u.meta4.w;let f=sn(-ro);let r=sn(cross(f,vec3f(0.0,1.0,0.0)));let rd=sn(f*1.85+r*(i.uv.x*max(u.meta0.z,0.25))+cross(r,f)*i.uv.y);", write)
-    p = put_str(mut out, p, "if(m==2){return vec4f(saturate(vx(ro,rd,st,lt)),1.0);}", write)
+    p = put_str(mut out, p, "if(m==2){let vc=vx(ro,rd,st,lt);return vec4f(saturate(select(vc+cTint*cAmt,mix(vc,cTint,cAmt*0.45),lt)),1.0);}", write)
     p = put_str(mut out, p, "var ds=0.0;var mt=-1.0;var ht=false;for(var k=0;k<128;k++){if(k>=st){break;}let h=mp(ro+rd*ds);if(h.x<0.003){mt=h.y;ht=true;break;}ds+=h.x;if(ds>14.0){break;}}", write)
-    p = put_str(mut out, p, "let bb=select(vec3f(0.05,0.04,0.07),vec3f(0.87,0.89,0.92),lt);let bt=select(vec3f(0.02,0.03,0.06),vec3f(0.95,0.96,0.98),lt);var col=mix(bb,bt,saturate(i.uv.y*0.5+0.5));", write)
+    p = put_str(mut out, p, "let bb=select(vec3f(0.05,0.04,0.07),vec3f(0.87,0.89,0.92),lt);let bt=select(vec3f(0.02,0.03,0.06),vec3f(0.95,0.96,0.98),lt);var col=mix(bb,bt,uv.y);", write)
     p = put_str(mut out, p, "if(ht){let p=ro+rd*ds;let n=cN(p);let ld=sn(vec3f(0.6,0.8,0.4));let df=max(dot(n,ld),0.0);let sc=pow(max(dot(n,sn(ld-rd)),0.0),36.0);", write)
     p = put_str(mut out, p, "let f0=1.0-max(dot(n,-rd),0.0);let fr=f0*f0*f0;let ao=clamp(mp(p+n*0.16).x*6.25,0.25,1.0);let c1=scene[15].xyz;var al=scene[14].xyz;", write)
     p = put_str(mut out, p, "if(mt<0.5){let ck=abs(fract((floor(p.x*1.5)+floor(p.z*1.5))*0.5)*2.0);al=select(mix(vec3f(0.08,0.09,0.13),vec3f(0.13,0.14,0.19),ck),mix(vec3f(0.81,0.83,0.86),vec3f(0.9,0.91,0.93),ck),lt);", write)
     p = put_str(mut out, p, "let dr=length(p.xz-scene[11].xy*0.5)-u.meta5.x*0.95;al+=c1*exp(-dr*dr*14.0)*sk*1.3;}else if(mt>1.5){al=c1;}", write)
     p = put_str(mut out, p, "col=mix(al*(select(0.2,0.38,lt)*ao+df*0.9)+vec3f(sc*0.45)+c1*fr*(0.6+0.5*sk),bt,clamp(1.0-exp(-ds*ds*0.02),0.0,0.85));}", write)
-    p = put_str(mut out, p, "return vec4f(saturate(col),1.0);}\n", write)
+    p = put_str(mut out, p, "let cw=cAmt*(select(0.4,1.0,ht)+0.3*abs(cf.y));col=select(col+cTint*cw,mix(col,cTint,clamp(cw*0.42,0.0,0.38)),lt);return vec4f(saturate(col),1.0);}\n", write)
     p
 }
 
@@ -91,9 +92,43 @@ priv fn emit_glsl(mut out: [u8], write: bool) -> u64 {
     p
 }
 
+pub fn emit_compute_wgsl(mut out: [u8], write: bool) -> u64 {
+    let p: u64 = 0
+    p = put_str(mut out, p, "struct FrameUniforms{meta0:vec4f,meta1:vec4f,meta2:vec4f,meta3:vec4f,meta4:vec4f,meta5:vec4f};\n", write)
+    p = put_str(mut out, p, "@group(0) @binding(0) var<uniform> u:FrameUniforms;\n", write)
+    p = put_str(mut out, p, "@group(0) @binding(1) var<storage,read> fieldSrc:array<vec4f>;\n", write)
+    p = put_str(mut out, p, "@group(0) @binding(2) var<storage,read_write> fieldDst:array<vec4f>;\n", write)
+    p = put_str(mut out, p, "@compute @workgroup_size(8,8)\n", write)
+    p = put_str(mut out, p, "fn cs_main(@builtin(global_invocation_id) gid:vec3u){\n", write)
+    p = put_str(mut out, p, "if(gid.x>=64u||gid.y>=64u){return;}\n", write)
+    p = put_str(mut out, p, "let x=i32(gid.x);let y=i32(gid.y);let idx=gid.y*64u+gid.x;\n", write)
+    p = put_str(mut out, p, "let xl=u32(max(x-1,0));let xr=u32(min(x+1,63));\n", write)
+    p = put_str(mut out, p, "let yd=u32(max(y-1,0));let yu=u32(min(y+1,63));\n", write)
+    p = put_str(mut out, p, "let c=fieldSrc[idx];\n", write)
+    p = put_str(mut out, p, "let lap=(fieldSrc[gid.y*64u+xl].x+fieldSrc[gid.y*64u+xr].x+fieldSrc[yd*64u+gid.x].x+fieldSrc[yu*64u+gid.x].x)*0.25-c.x;\n", write)
+    p = put_str(mut out, p, "let dt=clamp(u.meta0.y,0.004,0.033);let t=u.meta0.x;\n", write)
+    p = put_str(mut out, p, "let uv=vec2f(f32(gid.x),f32(gid.y))/63.0;let p=uv*2.0-1.0;\n", write)
+    p = put_str(mut out, p, "let ptr=vec2f(u.meta0.w/max(u.meta0.z,0.25),u.meta1.x);\n", write)
+    p = put_str(mut out, p, "let pd=length(p-ptr);let sk=u.meta4.w;let sp=u.meta5.x;\n", write)
+    p = put_str(mut out, p, "let pf=exp(-pd*pd*28.0)*(0.25+1.1*u.meta1.y)*sin(t*7.0-pd*16.0);\n", write)
+    p = put_str(mut out, p, "let rd=length(p)-sp*0.42;let sr=exp(-rd*rd*42.0)*sk*1.2;\n", write)
+    p = put_str(mut out, p, "let wv=sin(p.x*(4.0+u.meta3.y*2.5)+t*1.6)*cos(p.y*(4.0+u.meta3.z*1.5)-t*1.2)*0.025;\n", write)
+    p = put_str(mut out, p, "let vel=clamp((c.y+lap*1.35+pf*0.45+sr*0.55+wv)*0.965,-2.0,2.0);\n", write)
+    p = put_str(mut out, p, "let h=clamp(c.x+vel*(dt*24.0),-1.5,1.5)*0.985;\n", write)
+    p = put_str(mut out, p, "let en=clamp(c.z*0.95+abs(vel)*0.12+abs(h)*0.08+sr*0.2,0.0,2.0);\n", write)
+    p = put_str(mut out, p, "let ph=fract(c.w+dt*(0.2+0.4*en)+0.001*abs(lap));\n", write)
+    p = put_str(mut out, p, "fieldDst[idx]=vec4f(h,vel,en,ph);}\n", write)
+    p
+}
+
 pub fn wgsl_byte_len() -> u64 {
     let empty: [u8; 0] = []
     emit_wgsl(mut empty, false)
+}
+
+pub fn compute_wgsl_byte_len() -> u64 {
+    let empty: [u8; 0] = []
+    emit_compute_wgsl(mut empty, false)
 }
 
 pub fn glsl_byte_len() -> u64 {

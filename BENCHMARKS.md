@@ -152,3 +152,62 @@ Under `v0.0.23`, Blood stores workspace state centrally under `~/.cache/blood/v1
 | `cart_particles_gpu.wasm` (GPU) | — | — | Bit-exact `cmd`, `uni`, `ctrl` buffers |
 | `cart_patchbay_fused.wasm` (`cad_`) | `0x6a87f4b971570625` | `0x6a87f4b971570625` | Bit-exact hash & semantic JSON |
 | `cart_patchbay_fused.wasm` (`part_`) | `0x602cce2f5d396601` | `0x602cce2f5d396601` | Bit-exact hash & semantic JSON |
+
+---
+
+## 6. Gateway v5 (ABI v4, Blood `v0.0.23`)
+
+Measured on Linux (`Node v22.23.5`, `clang-20`, `wasm-ld-20`, Blood `v0.0.23 (#304e45c1, store vintage #ce5d0f30)`). `wasmshake` binary at `/home/antigravity/.local/bin/wasmshake` emits `"wasmshake_version": "0.9.0"` in `dist/attest/*.attest.json`.
+
+- **Workspace tests:** **49/49** passed across all 8 workspace packages (`blood test`: `43/43` across `gw_abi` + 6 cartridges; `blood test examples/hello_cart`: `6/6`; `0` failed, `0` skipped, `0` refused).
+- **Verification suites:** `node tests/verify_v5.mjs` passed across all 6 built-in cartridges + `examples/hello_cart/hello_cart.wasm` + `cart_particles_gpu.wasm` + `cart_patchbay_fused.wasm` + **7-step** hot-swap sequence (`0` imports, `cart_root` stripped, CI simulation without `dist/raw/` verified). `node cloudflare/relay-worker/test/relay.test.mjs` passed **9/9**.
+
+### Artifact Sizes (`v5` / ABI v4)
+
+| Artifact | Raw | Node `gzip(9)` | `gzip -9 -n` | `brotli(11)` | Funcs | Exports | Imports |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `dist/raw/cart_particles.wasm` | 26,038 B | 11,606 B | 11,406 B | 10,062 B | 64 | 16 | 0 |
+| `dist/cart_particles.wasm` | 23,084 B | 10,926 B | 10,728 B | 9,463 B | 62 | 14 | 0 |
+| `dist/cart_particles_gpu.wasm` | 18,432 B | 8,410 B | 8,276 B | 7,181 B | 62 | 14 | 0 |
+| `dist/raw/cart_sdf_raymarch.wasm` | 21,209 B | 9,343 B | 9,164 B | 8,073 B | 62 | 16 | 0 |
+| `dist/cart_sdf_raymarch.wasm` | 18,500 B | 8,715 B | 8,531 B | 7,501 B | 60 | 14 | 0 |
+| `dist/raw/cart_wave_mesh.wasm` | 21,413 B | 9,697 B | 9,544 B | 8,446 B | 63 | 16 | 0 |
+| `dist/cart_wave_mesh.wasm` | 18,674 B | 9,020 B | 8,860 B | 7,826 B | 61 | 14 | 0 |
+| `dist/raw/cart_cad_kinematics.wasm` | 37,199 B | 15,797 B | 15,517 B | 13,480 B | 100 | 17 | 0 |
+| `dist/cart_cad_kinematics.wasm` | 33,321 B | 15,047 B | 14,756 B | 12,743 B | 98 | 15 | 0 |
+| `dist/raw/cart_shader_forge.wasm` | 42,599 B | 17,006 B | 16,290 B | 13,707 B | 100 | 19 | 0 |
+| `dist/cart_shader_forge.wasm` | 38,513 B | 16,236 B | 15,468 B | 13,173 B | 98 | 17 | 0 |
+| `dist/raw/cart_marble_arena.wasm` | 45,337 B | 18,679 B | 18,404 B | 16,144 B | 124 | 16 | 0 |
+| `dist/cart_marble_arena.wasm` | 40,711 B | 17,880 B | 17,644 B | 15,398 B | 122 | 14 | 0 |
+| `dist/cart_patchbay_fused.wasm` | 56,036 B | 23,260 B | 23,010 B | 19,099 B | 153 | 29 | 0 |
+| `examples/hello_cart/hello_cart.wasm` | 21,022 B | 9,088 B | 8,867 B | 7,568 B | 78 | 16 | 0 |
+
+### Combined Runtime & Packed Web Artifacts (`v5`)
+
+- **7 runtime payloads combined** (`6` shaken cartridges + `cart_patchbay_fused.wasm`):
+  - `228,839 B` raw · `101,084 B` sum Node `gzip(9)` · `98,997 B` sum `gzip -9 -n` · `85,203 B` sum `brotli(11)`.
+- **`wasmshake fuse` (`cad + part` → `cart_patchbay_fused.wasm`):**
+  - `56,405 B` → `56,036 B` (**-369 B / -0.65%**), `160` → `153` funcs, `7` ICF folded funcs (`384 B` saved), `2` memories / `2` tables / `0` imports / `29` exports, `7.32 ms`.
+- **Embedded shader payloads:**
+  - `cart_shader_forge.wasm`: WGSL `4,517 B` (binds `@binding(2)` `computeField`), GLSL ES 3.00 `3,764 B` (`#version 300 es` at byte 0), Compute WGSL `1,387 B` (`PIPE_CUSTOM_COMPUTE=101`, `8×8×1` workgroups, ping-pong `0 -> 1 -> 0`, `compute_passes=1`).
+  - `examples/hello_cart/hello_cart.wasm`: WGSL `2,316 B`, GLSL ES 3.00 `2,004 B` (`#version 300 es` at byte 0).
+- **`cart_marble_arena.wasm` indexed meshes & binary `.STL` export:**
+  - Mode 0 (`Foundry Ring`): `640` verts / `564` tris (`28,284 B` `.STL`)
+  - Mode 1 (`Pinball Gauntlet`): `618` verts / `610` tris (`30,584 B` `.STL`)
+  - Mode 2 (`Sky Islands`): `620` verts / `548` tris (`27,484 B` `.STL`)
+- **Packed web outputs (`scripts/pack_artifact.mjs`, `108/108` DOM IDs):**
+  - `docs/index.html` (zero external scripts, all 7 WASM payloads inlined & SHA-256 verified): **`572,640 B` raw** · **`185,312 B` Node `gzip(9)`** · **`130,650 B` `brotli(11)`**.
+  - `dist/blood_gateway_v5.template.html` (strict `generative_ui` Tailwind template, placeholder unexpanded): **`271,823 B` raw**.
+
+### `verify_v5.mjs` Deterministic Hashes (`ABI v4`, `seed=2026`)
+
+| Target | 3-Frame `runScenario` CPU Hash | 25-Tick Replay Final Hash | Notes |
+| --- | --- | --- | --- |
+| `cart_particles.wasm` | `0xd76ee256000d2790` | `0xe01f8913af9fe4a0` | `cart_particles_gpu.wasm` bit-exact GPU parity |
+| `cart_sdf_raymarch.wasm` | `0xf1a31d1b9494bfce` | `0x79ca1c13854b170b` | 25/25 replay, 40/40 lockstep, 13/13 rewind |
+| `cart_wave_mesh.wasm` | `0xc4e38df4352b241f` | `0x63256a2dee6f7817` | 25/25 replay, 40/40 lockstep, 13/13 rewind |
+| `cart_cad_kinematics.wasm` | `0xd4ed7d54a4c4cd60` | `0x37f7c30c1b3232d2` | M0 `29/101 s=36`, M1 `2/101 s=0`, M2 `11/101 s=69`, `four_bar_lift` `34/101 s=16` |
+| `cart_shader_forge.wasm` | `0x8dbe34e194811338` | `0x5441346af618a3ea` | `compute_passes=1` GPU compute + live shader hot-swap |
+| `cart_marble_arena.wasm` | `0x7c96376b164add3e` | `0x2846192d2d567eaf` | 40/40 lockstep with 6-bit keyboard mask, `.STL` export |
+| `examples/hello_cart/hello_cart.wasm` | `0x6cfc1fdc0b798295` | `0x5da1041bddfe6159` | ABI v4 drag-and-drop starter cartridge |
+| `cart_patchbay_fused.wasm` | `cad=0x77f4b636d992eafb` · `part=0xc6147387afd99d05` | — | 2 isolated linear memories, CAD contact → spark burst |

@@ -6,5 +6,7 @@ Workspace {
         "carts/wave_mesh",
         "carts/cad_kinematics",
         "carts/shader_forge",
+        "carts/marble_arena",
+        "examples/hello_cart",
     ]
 }

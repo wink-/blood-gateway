@@ -24,7 +24,10 @@ jobs:
           node-version: "22"
 
       - name: Syntax check host shell
-        run: node --check web/gateway_v4.js
+        run: node --check web/gateway_v5.js
 
-      - name: Run Gateway v4 verification suite
-        run: node tests/verify_v4.mjs
+      - name: Run Gateway v5 verification suite
+        run: node tests/verify_v5.mjs
+
+      - name: Run Cloudflare Relay Worker tests
+        run: node cloudflare/relay-worker/test/relay.test.mjs

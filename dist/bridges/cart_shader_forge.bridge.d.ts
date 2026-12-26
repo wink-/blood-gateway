@@ -10,6 +10,7 @@ export interface WasmExports {
   readonly blood_free: (arg0: number, arg1: number) => void;
   readonly cart_action: (arg0: number, arg1: number, arg2: number, arg3: number, arg4: number, arg5: number, arg6: number, arg7: number, arg8: number, arg9: number) => number;
   readonly cart_cmd_capacity: () => number;
+  readonly cart_compute_wgsl: (arg0: number, arg1: number, arg2: number) => number;
   readonly cart_ctrl_len: () => number;
   readonly cart_desc: (arg0: number, arg1: number) => number;
   readonly cart_device_lost: (arg0: number, arg1: number, arg2: number) => number;
@@ -60,6 +61,7 @@ export interface WasmBridge {
   readonly blood_free: WasmExports["blood_free"];
   readonly cart_action: WasmExports["cart_action"];
   readonly cart_cmd_capacity: WasmExports["cart_cmd_capacity"];
+  readonly cart_compute_wgsl: WasmExports["cart_compute_wgsl"];
   readonly cart_ctrl_len: WasmExports["cart_ctrl_len"];
   readonly cart_desc: WasmExports["cart_desc"];
   readonly cart_device_lost: WasmExports["cart_device_lost"];
