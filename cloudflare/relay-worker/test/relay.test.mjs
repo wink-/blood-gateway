@@ -14,6 +14,7 @@ class MockSqlStorage {
   constructor() {
     this.tableExists = false;
     this.row = null;
+    this.writeCount = 0;
   }
 
   exec(query, ...params) {
@@ -61,10 +62,12 @@ class MockSqlStorage {
         },
       };
     }
-    if (/^UPDATE rooms SET packets_relayed = COALESCE\(packets_relayed, 0\) \+ 1, updated_at = \? WHERE id = 1$/i.test(sql)) {
-      assert.ok(this.row, "row 1 must exist before increment");
-      this.row.packets_relayed = (this.row.packets_relayed ?? 0) + 1;
-      this.row.updated_at = params[0];
+    if (/^UPDATE rooms SET packets_relayed = COALESCE\(packets_relayed, 0\) \+ \?, updated_at = \? WHERE id = 1$/i.test(sql)) {
+      assert.ok(this.row, "row 1 must exist before batched increment");
+      const [delta, updatedAt] = params;
+      this.row.packets_relayed = (this.row.packets_relayed ?? 0) + Number(delta);
+      this.row.updated_at = updatedAt;
+      this.writeCount += 1;
       return { toArray: () => [], one: () => { throw new Error("No rows"); } };
     }
     if (/^UPDATE rooms SET cart = COALESCE\(\?, cart\), mode = COALESCE\(\?, mode\), seed = COALESCE\(\?, seed\), last_seq = COALESCE\(\?, last_seq\), last_hash = COALESCE\(\?, last_hash\), updated_at = \? WHERE id = 1$/i.test(sql)) {
@@ -76,6 +79,7 @@ class MockSqlStorage {
       if (seq !== null && seq !== undefined) this.row.last_seq = seq;
       if (hash !== null && hash !== undefined) this.row.last_hash = hash;
       this.row.updated_at = updatedAt;
+      this.writeCount += 1;
       return { toArray: () => [], one: () => { throw new Error("No rows"); } };
     }
     throw new Error(`Unhandled SQL in MockSqlStorage: ${sql}`);
@@ -131,7 +135,13 @@ class MockWebSocketPair {
 
 class MockDurableObjectState {
   constructor() {
-    this.storage = { sql: new MockSqlStorage() };
+    this.alarms = [];
+    this.storage = {
+      sql: new MockSqlStorage(),
+      setAlarm: async (ts) => {
+        this.alarms.push(ts);
+      },
+    };
     this._sockets = [];
     this._ready = Promise.resolve();
   }
@@ -532,6 +542,76 @@ test("9. Room caps peers at 16 and returns 429 on the 17th connection", async ()
   const body = await res17.json();
   assert.equal(body.peers, 16);
   assert.equal(body.max_peers, 16);
+});
+
+test("10. SQLite packet writes are batched until flush count, alarm, or /info", async () => {
+  const env = createEnv();
+  await worker.fetch(
+    new Request("https://relay.test/room/BATCH1", { headers: { Upgrade: "websocket" } }),
+    env,
+    {}
+  );
+  await worker.fetch(
+    new Request("https://relay.test/room/BATCH1", { headers: { Upgrade: "websocket" } }),
+    env,
+    {}
+  );
+  const { ctx, obj } = env.instances.get("BATCH1");
+  const [wsA, wsB] = ctx.getWebSockets();
+  wsA.drainJson();
+  wsB.drainJson();
+  assert.equal(ctx.storage.sql.writeCount, 0);
+
+  for (let i = 0; i < 100; i++) {
+    await obj.webSocketMessage(wsA, makePacket32(0x4757, i));
+  }
+  assert.equal(wsB.sent.length, 100);
+  assert.equal(ctx.storage.sql.writeCount, 0, "Expected 0 SQLite writes before threshold/flush");
+  assert.ok(ctx.alarms.length >= 1, "Expected alarm scheduled for pending packet flush");
+
+  const info1 = await (
+    await worker.fetch(new Request("https://relay.test/room/BATCH1/info"), env, {})
+  ).json();
+  assert.equal(info1.packets_relayed, 100);
+  assert.equal(ctx.storage.sql.writeCount, 1, "Expected exactly 1 SQLite write on /info flush");
+
+  for (let i = 100; i < 400; i++) {
+    await obj.webSocketMessage(wsA, makePacket32(0x4757, i));
+  }
+  assert.equal(ctx.storage.sql.writeCount, 2, "Expected automatic flush at 300 pending packets");
+  assert.equal(ctx.storage.sql.row.packets_relayed, 400);
+});
+
+test("11. welcome message includes stored room cart/mode/seed snapshot", async () => {
+  const env = createEnv();
+  await worker.fetch(
+    new Request("https://relay.test/room/SYNC99", { headers: { Upgrade: "websocket" } }),
+    env,
+    {}
+  );
+  const { ctx, obj } = env.instances.get("SYNC99");
+  const wsA = ctx.getWebSockets()[0];
+  wsA.drainJson();
+
+  await obj.webSocketMessage(
+    wsA,
+    JSON.stringify({ type: "hello", cart: "marble_arena", mode: 2, seed: 7777 })
+  );
+
+  await worker.fetch(
+    new Request("https://relay.test/room/SYNC99", { headers: { Upgrade: "websocket" } }),
+    env,
+    {}
+  );
+  const wsB = ctx.getWebSockets()[1];
+  const msgsB = wsB.drainJson();
+  assert.equal(msgsB.length, 1);
+  assert.equal(msgsB[0].type, "welcome");
+  assert.equal(msgsB[0].peers, 2);
+  assert.equal(msgsB[0].room, "SYNC99");
+  assert.equal(msgsB[0].cart, "marble_arena");
+  assert.equal(msgsB[0].mode, 2);
+  assert.equal(msgsB[0].seed, 7777);
 });
 
 let passed = 0;

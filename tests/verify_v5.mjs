@@ -6,6 +6,7 @@ import {
   encodeInputPacket32,
   decodeInputPacket32,
   buildBinaryStlFromAux,
+  buildBinaryStlFromCadBoxes,
   INPUT_KEY_UP,
   INPUT_KEY_DOWN,
   INPUT_KEY_LEFT,
@@ -651,15 +652,19 @@ function verifyShaderForge(ex) {
 
   const wgsl = readShaderTwoCall(ex, 'cart_shader_wgsl', PIPE_RENDER_CUSTOM_FS, 'shader_forge');
   const wgslBytes = Buffer.byteLength(wgsl, 'utf8');
-  assert(wgslBytes === 4517, `shader_forge WGSL byte length ${wgslBytes} != 4517`);
+  assert(wgslBytes === 4811, `shader_forge WGSL byte length ${wgslBytes} != 4811`);
+  assert(!wgsl.includes('floor(q'), 'shader_forge WGSL must not contain discontinuous floor(q');
+  assert(wgsl.includes('0.65') && wgsl.includes('abs(q.y+0.10)-1.02'), 'shader_forge WGSL missing relaxation or cap clamp');
   for (const tok of ['@vertex', '@fragment', 'vs_main', 'fs_main', 'FrameUniforms', '@binding(2)', 'computeField']) {
     assert(wgsl.includes(tok), `shader_forge WGSL missing token "${tok}"`);
   }
 
   const glsl = readShaderTwoCall(ex, 'cart_shader_glsl', PIPE_RENDER_CUSTOM_FS, 'shader_forge');
   const glslBytes = Buffer.byteLength(glsl, 'utf8');
-  assert(glslBytes === 3764, `shader_forge GLSL byte length ${glslBytes} != 3764`);
+  assert(glslBytes === 4057, `shader_forge GLSL byte length ${glslBytes} != 4057`);
   assert(glsl.startsWith('#version 300 es'), 'shader_forge GLSL must start with "#version 300 es" at byte 0');
+  assert(!glsl.includes('floor(q'), 'shader_forge GLSL must not contain discontinuous floor(q');
+  assert(glsl.includes('0.65') && glsl.includes('abs(q.y+0.10)-1.02'), 'shader_forge GLSL missing relaxation or cap clamp');
   for (const tok of ['uMeta[6]', 'uScene[16]', 'outColor']) {
     assert(glsl.includes(tok), `shader_forge GLSL missing token "${tok}"`);
   }
@@ -815,7 +820,31 @@ function verifyMarbleArena(ex) {
     assert(jump.y > jumpBase.y + 0.05 && jump.hash !== jumpBase.hash, `marble_arena INPUT_KEY_JUMP ineffective: ${jumpBase.y} -> ${jump.y}`);
     assert(rightBoost.x > right.x + 0.02 && rightBoost.hash !== right.hash, `marble_arena INPUT_KEY_BOOST ineffective: ${right.x} -> ${rightBoost.x}`);
 
-    console.log(`OK marble_arena: ${modeSummaries.join(' ')} keys(+X/-Z/+Y/boost) STL valid`);
+    // 3. Mode 2 (Sky Islands) horizontal side-wall collision bounces instead of clipping into Island 1.
+    new Uint32Array(ex.memory.buffer, ctrlPtr, ctrlElems).fill(0);
+    ex.cart_init(ctrlPtr, ctrlElems, statePtr, stateElems, auxPtr, auxElems, uniPtr, uniElems, unit, 2026, 0);
+    const epWall = new Uint32Array(ex.memory.buffer, ctrlPtr, ctrlElems)[1];
+    // Switch to Mode 2 so mode init runs cleanly.
+    const cInitM2 = ex.cart_plan_frame(ctrlPtr, ctrlElems, cmdPtr, cmdElems, statePtr, stateElems, auxPtr, auxElems, uniPtr, uniElems, unit, 0.016, 1.6, 0, 0, 0, 2, meta.p0.def, meta.p1.def, 0, 0) >>> 0;
+    assert(cInitM2 >= 7, 'marble_arena mode 2 init failed');
+    ex.cart_retire_fence(ctrlPtr, ctrlElems, epWall, 1, new Uint32Array(ex.memory.buffer, cmdPtr, cmdElems)[5]);
+    const stWall = new Float32Array(ex.memory.buffer, statePtr, stateElems);
+    stWall[0] = -0.35; // ST_MX (just east of Island 1 east face x = -0.8)
+    stWall[1] = 0.20;  // ST_MY (below top y_top = 0.42, overlapping slab edge)
+    stWall[2] = -0.80; // ST_MZ (within z in [-2.5, 0.4])
+    stWall[3] = -6.0;  // ST_VX (heading directly west into Island 1)
+    stWall[4] = 0.0;   // ST_VY
+    stWall[5] = 0.0;   // ST_VZ
+    for (let t = 0; t < 4; t++) {
+      const cc = ex.cart_plan_frame(ctrlPtr, ctrlElems, cmdPtr, cmdElems, statePtr, stateElems, auxPtr, auxElems, uniPtr, uniElems, unit, 0.016, 1.6, 0, 0, 0, 2, meta.p0.def, meta.p1.def, 0, 0) >>> 0;
+      assert(cc >= 7, `marble_arena mode 2 wall tick ${t} failed`);
+      ex.cart_retire_fence(ctrlPtr, ctrlElems, epWall, 1, new Uint32Array(ex.memory.buffer, cmdPtr, cmdElems)[5]);
+    }
+    const postWall = new Float32Array(ex.memory.buffer, statePtr, stateElems);
+    assert(postWall[0] >= -0.8 + 0.28 - 0.02, `marble_arena Mode 2 clipped into Island 1: mx=${postWall[0]}`);
+    assert(postWall[3] > 0, `marble_arena Mode 2 did not bounce off Island 1: vx=${postWall[3]}`);
+
+    console.log(`OK marble_arena: ${modeSummaries.join(' ')} keys(+X/-Z/+Y/boost) Mode2 wall bounce(mx=${postWall[0].toFixed(2)},vx=${postWall[3].toFixed(2)}) STL valid`);
   } finally {
     ex.blood_free(ctrlPtr, ctrlElems * 4);
     ex.blood_free(cmdPtr, cmdElems * 4);
@@ -910,7 +939,52 @@ function verifyCadKinematics(ex) {
     const rFirst = stepAndRetire(0, fbInit.pop.first / 100, 0);
     assert(rFirst.auxF[CAD_CONTACT_ACTIVE] > 0.5, `four_bar_lift aux[192] expected contact active at s=${fbInit.pop.first}`);
     assert(sawContact || maxCerr > 0, 'four_bar_lift expected SAT clash and/or constraint telemetry');
-    console.log(`OK cad_kinematics four_bar_lift (${fbLen} f32): conflicts=${fbInit.pop.count}/101 first=${fbInit.pop.first} aux[192]=${rFirst.auxF[CAD_CONTACT_ACTIVE]} max_cerr=${maxCerr.toFixed(2)}mm`);
+
+    // Verify CAD binary .STL exporter on the active four_bar_lift pose.
+    const cmdViewCad = new Uint32Array(ex.memory.buffer, cmdPtr, cmdElems);
+    const drawIdx = findCmd(cmdViewCad, CMD_DRAW_INSTANCED);
+    assert(drawIdx >= 0 && cmdViewCad[drawIdx + 1] === PIPE_RENDER_CAD_RIG, 'four_bar_lift missing PIPE_RENDER_CAD_RIG draw');
+    const cadBoxCount = cmdViewCad[drawIdx + 4] >>> 0;
+    assert(cadBoxCount >= 4 && cadBoxCount <= 16, `unexpected CAD box count ${cadBoxCount}`);
+    const cadStl = buildBinaryStlFromCadBoxes(rFirst.auxF, cadBoxCount);
+    assert(cadStl.byteLength === 84 + 50 * cadBoxCount * 12, `CAD STL byteLength mismatch: ${cadStl.byteLength}`);
+    const cadHdr = new TextDecoder().decode(new Uint8Array(cadStl, 0, 80)).replace(/\0+$/, '');
+    assert(cadHdr === 'Blood Gateway v5 CAD STL export', `CAD STL bad header: "${cadHdr}"`);
+    const cadDv = new DataView(cadStl);
+    assert(cadDv.getUint32(80, true) === cadBoxCount * 12, 'CAD STL triCount mismatch');
+    for (let t = 0; t < cadBoxCount * 12; t++) {
+      const off = 84 + t * 50;
+      const nx = cadDv.getFloat32(off, true);
+      const ny = cadDv.getFloat32(off + 4, true);
+      const nz = cadDv.getFloat32(off + 8, true);
+      const nlen = Math.hypot(nx, ny, nz);
+      assert(Math.abs(nlen - 1.0) < 1e-3, `CAD STL tri ${t} non-unit normal len=${nlen}`);
+      for (let k = 3; k < 12; k++) {
+        assert(Number.isFinite(cadDv.getFloat32(off + k * 4, true)), `CAD STL tri ${t} non-finite coord`);
+      }
+    }
+
+    // Verify 25-tick deterministic Replay Proof on custom four_bar_lift assembly.
+    const runFourBarReplay = () => {
+      new Uint32Array(ex.memory.buffer, ctrlPtr, ctrlElems).fill(0);
+      ex.cart_init(ctrlPtr, ctrlElems, statePtr, stateElems, auxPtr, auxElems, uniPtr, uniElems, 0, 2026, 0);
+      loadTemplate(CAD_TEMPLATES.four_bar_lift, 'four_bar_lift_replay');
+      const ep = new Uint32Array(ex.memory.buffer, ctrlPtr, ctrlElems)[1];
+      const hashes = [];
+      for (let t = 0; t < 25; t++) {
+        const cc = ex.cart_plan_frame(ctrlPtr, ctrlElems, cmdPtr, cmdElems, statePtr, stateElems, auxPtr, auxElems, uniPtr, uniElems, 100, 0.016, 1.6, 0, 0, 0, 0, t / 24, 0, 0, 0) >>> 0;
+        assert(cc >= 7, `four_bar_lift replay tick ${t} failed`);
+        ex.cart_retire_fence(ctrlPtr, ctrlElems, ep, 1, new Uint32Array(ex.memory.buffer, cmdPtr, cmdElems)[5]);
+        hashes.push(formatHash64(ex, uniPtr, uniElems));
+      }
+      return hashes;
+    };
+    const fbHashesA = runFourBarReplay();
+    const fbHashesB = runFourBarReplay();
+    for (let i = 0; i < 25; i++) {
+      assert(fbHashesA[i] === fbHashesB[i], `four_bar_lift replay drift @tick ${i}`);
+    }
+    console.log(`OK cad_kinematics four_bar_lift (${fbLen} f32): conflicts=${fbInit.pop.count}/101 first=${fbInit.pop.first} aux[192]=${rFirst.auxF[CAD_CONTACT_ACTIVE]} max_cerr=${maxCerr.toFixed(2)}mm STL=${cadStl.byteLength}B replay=25/25 bit-exact`);
 
     assert((ex.cart_load_assembly(statePtr, stateElems, 0, 0) >>> 0) === 0, 'cad revert expected return 0');
     const reverted = stepAndRetire(0, 0.45, 0);
@@ -1102,6 +1176,47 @@ for (const c of carts) {
 }
 
 verifyFusedPatchbay('dist/cart_patchbay_fused.wasm');
+
+{
+  // Particle CPU/GPU struct parity ([x, y, vx, vy, phase, size, hue, energy])
+  const pm = loadCart('dist/cart_particles.wasm', true);
+  const { desc } = readMetaAndDesc(pm.ex);
+  const n = 64;
+  const ctrlElems = pm.ex.cart_ctrl_len() >>> 0;
+  const cmdElems = pm.ex.cart_cmd_capacity() >>> 0;
+  const cPtr = pm.ex.blood_alloc(ctrlElems * 4, 16) >>> 0;
+  const mPtr = pm.ex.blood_alloc(cmdElems * 4, 16) >>> 0;
+  const sPtr = pm.ex.blood_alloc(desc.stateFloatsCpu * 4, 16) >>> 0;
+  const aPtr = pm.ex.blood_alloc(desc.auxFloatsCpu * 4, 16) >>> 0;
+  const uPtr = pm.ex.blood_alloc(desc.uniformFloats * 4, 16) >>> 0;
+  try {
+    pm.ex.cart_init(cPtr, ctrlElems, sPtr, desc.stateFloatsCpu, aPtr, desc.auxFloatsCpu, uPtr, desc.uniformFloats, n, 2026, 0);
+    pm.ex.cart_plan_frame(cPtr, ctrlElems, mPtr, cmdElems, sPtr, desc.stateFloatsCpu, aPtr, desc.auxFloatsCpu, uPtr, desc.uniformFloats, n, 0.016, 1.6, 0, 0, 0, 2, 0.25, 1.15, 0, 0);
+    const auxF = new Float32Array(pm.ex.memory.buffer, aPtr, n * 8);
+    for (let i = 0; i < n; i++) {
+      const b = i * 8;
+      assert(auxF[b + 5] >= 0.64 && auxF[b + 5] <= 1.61, `particle[${i}] size aux[b+5]=${auxF[b + 5]} out of [0.65,1.6]`);
+      assert(auxF[b + 6] >= 0.0 && auxF[b + 6] <= 1.0, `particle[${i}] hue aux[b+6]=${auxF[b + 6]} out of [0,1]`);
+      assert(auxF[b + 7] >= 0.0 && auxF[b + 7] <= 1.5, `particle[${i}] energy aux[b+7]=${auxF[b + 7]} out of [0,1.5]`);
+    }
+  } finally {
+    pm.ex.blood_free(cPtr, ctrlElems * 4);
+    pm.ex.blood_free(mPtr, cmdElems * 4);
+    pm.ex.blood_free(sPtr, desc.stateFloatsCpu * 4);
+    pm.ex.blood_free(aPtr, desc.auxFloatsCpu * 4);
+    pm.ex.blood_free(uPtr, desc.uniformFloats * 4);
+  }
+  const hostSrc = readFileSync('web/gateway_v5.js', 'utf8');
+  assert(hostSrc.includes('uniform float uMode;'), 'GLSL_PART_VS missing uniform float uMode;');
+  for (const name of ['WGSL_WAVE', 'WGSL_CAD', 'GLSL_WAVE_VS', 'GLSL_CAD_VS']) {
+    const start = hostSrc.indexOf(`const ${name} =`);
+    assert(start >= 0, `missing shader ${name}`);
+    const end = hostSrc.indexOf('`;', start);
+    const block = hostSrc.slice(start, end);
+    assert(block.includes('clipZ, cz'), `${name} missing homogeneous clipZ, cz projection`);
+  }
+  console.log('OK particle CPU/GPU struct parity ([phase,size,hue,energy]) & homogeneous shader checks');
+}
 
 const seq = ['particles', 'sdf_raymarch', 'wave_mesh', 'cad_kinematics', 'shader_forge', 'marble_arena', 'particles'];
 let swaps = 0;

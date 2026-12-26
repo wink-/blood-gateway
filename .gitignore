@@ -1,8 +1,10 @@
 # Blood compiler workspace cache
 .blood/
 
-# Unshaken intermediate wasm32 builds (rebuilt via scripts/build_all.sh)
+# Unshaken / redundant intermediate build outputs (rebuilt via scripts/build_all.sh & pack_artifact.mjs)
 dist/raw/
+dist/attest/*.static.wasm
+dist/blood_gateway_v5.template.html
 
 # JS dependencies & temp/editor artifacts
 node_modules/
@@ -15,5 +17,5 @@ scratch/
 #   dist/cart_*.wasm
 #   dist/cart_*.d.ts
 #   dist/bridges/
-#   dist/attest/
+#   dist/attest/*.attest.json
 #   docs/index.html

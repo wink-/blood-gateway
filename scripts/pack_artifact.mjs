@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const HOST_JS_PATH = resolve(ROOT, 'web/gateway_v5.js');
+const WEB_INDEX_PATH = resolve(ROOT, 'web/index.html');
 const PAGES_PATH = resolve(ROOT, 'docs/index.html');
 const TEMPLATE_PATH = resolve(ROOT, 'dist/blood_gateway_v5.template.html');
 const PLACEHOLDER = '/*__GW5_WASM_PAYLOADS__*/';
@@ -65,8 +66,74 @@ function buildPayloadBundle() {
   return { bundle: { builtinCarts, fusedPatchbay }, expectedHashes };
 }
 
-function buildPagesHtml(hostSrc, payloadJson) {
-  verifyHostJsSafe(hostSrc);
+function buildStandaloneHtml(hostSrc, mode, payloadJson) {
+  const isPages = mode === 'pages';
+  if (isPages) verifyHostJsSafe(hostSrc);
+  const scriptBlock = isPages
+    ? `<script type="module">
+const themeBtn = document.getElementById('gw-theme-btn');
+if (themeBtn) {
+  const syncLabel = () => {
+    const isLight = document.documentElement.classList.contains('light');
+    themeBtn.textContent = isLight ? 'Dark' : 'Light';
+    themeBtn.setAttribute('aria-pressed', isLight ? 'true' : 'false');
+  };
+  themeBtn.addEventListener('click', () => {
+    document.documentElement.classList.toggle('light');
+    syncLabel();
+    window.dispatchEvent(new Event('themechange'));
+  });
+  syncLabel();
+}
+
+${hostSrc.trimEnd()}
+
+const __GW5_PAYLOADS__ = ${payloadJson};
+startGatewayV5({
+  builtinCarts: __GW5_PAYLOADS__.builtinCarts,
+  fusedPatchbay: __GW5_PAYLOADS__.fusedPatchbay,
+}).catch((err) => {
+  const el = document.getElementById('gw-error');
+  if (el) {
+    el.textContent = err?.message || String(err);
+    el.classList.remove('hidden');
+  }
+});
+  </script>`
+    : `<script type="module">
+import { startGatewayV5 } from './gateway_v5.js';
+const themeBtn = document.getElementById('gw-theme-btn');
+if (themeBtn) {
+  const syncLabel = () => {
+    const isLight = document.documentElement.classList.contains('light');
+    themeBtn.textContent = isLight ? 'Dark' : 'Light';
+    themeBtn.setAttribute('aria-pressed', isLight ? 'true' : 'false');
+  };
+  themeBtn.addEventListener('click', () => {
+    document.documentElement.classList.toggle('light');
+    syncLabel();
+    window.dispatchEvent(new Event('themechange'));
+  });
+  syncLabel();
+}
+startGatewayV5({
+  builtinCarts: [
+    { id: 'particles', url: '../dist/cart_particles.wasm' },
+    { id: 'sdf_raymarch', url: '../dist/cart_sdf_raymarch.wasm' },
+    { id: 'wave_mesh', url: '../dist/cart_wave_mesh.wasm' },
+    { id: 'cad_kinematics', url: '../dist/cart_cad_kinematics.wasm' },
+    { id: 'shader_forge', url: '../dist/cart_shader_forge.wasm' },
+    { id: 'marble_arena', url: '../dist/cart_marble_arena.wasm' },
+  ],
+  fusedPatchbay: { url: '../dist/cart_patchbay_fused.wasm' },
+}).catch((err) => {
+  const el = document.getElementById('gw-error');
+  if (el) {
+    el.textContent = err?.message || String(err);
+    el.classList.remove('hidden');
+  }
+});
+  </script>`;
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -624,7 +691,8 @@ function buildPagesHtml(hostSrc, payloadJson) {
         <div style="min-width:0"><div class="stat-label">Min Clearance</div><div id="gw-cad-clear" class="stat-val">—</div></div>
         <div style="min-width:0"><div class="stat-label">Conflicts (/101)</div><div id="gw-cad-conflicts" class="stat-val">—</div></div>
         <div style="min-width:0"><div class="stat-label">First Conflict</div><div id="gw-cad-first" class="stat-val">—</div></div>
-        <div style="display:flex;align-items:center;justify-content:flex-end">
+        <div style="display:flex;align-items:center;justify-content:flex-end;gap:6px;flex-wrap:wrap">
+          <button type="button" id="gw-cad-export-stl">Export .STL</button>
           <button type="button" id="gw-cad-forge-toggle" aria-pressed="false" aria-expanded="false">CAD JSON Forge</button>
         </div>
       </section>
@@ -759,6 +827,7 @@ function buildPagesHtml(hostSrc, payloadJson) {
               <div class="group">
                 <button type="button" id="gw-room-connect">Join Room</button>
                 <button type="button" id="gw-room-share">Copy Room Link</button>
+                <button type="button" id="gw-room-spectate" aria-pressed="false">Spectate: Off</button>
               </div>
             </div>
             <div class="drawer-head">
@@ -818,7 +887,7 @@ function buildPagesHtml(hostSrc, payloadJson) {
     <div id="gw-semantic-drawer" class="hidden">
       <section class="card drawer">
         <div class="drawer-head">
-          <strong>Semantic / A11y / AI Scene Tree (schema_version: 3)</strong>
+          <strong>Semantic / A11y / AI Scene Tree (schema_version: 5)</strong>
           <button type="button" id="gw-semantic-copy">Copy JSON</button>
         </div>
         <pre id="gw-semantic-json" class="code-box">—</pre>
@@ -827,36 +896,7 @@ function buildPagesHtml(hostSrc, payloadJson) {
 
     <div id="gw-live-announce" class="sr-only" aria-live="polite"></div>
   </div>
-  <script type="module">
-const themeBtn = document.getElementById('gw-theme-btn');
-if (themeBtn) {
-  const syncLabel = () => {
-    const isLight = document.documentElement.classList.contains('light');
-    themeBtn.textContent = isLight ? 'Dark' : 'Light';
-    themeBtn.setAttribute('aria-pressed', isLight ? 'true' : 'false');
-  };
-  themeBtn.addEventListener('click', () => {
-    document.documentElement.classList.toggle('light');
-    syncLabel();
-    window.dispatchEvent(new Event('themechange'));
-  });
-  syncLabel();
-}
-
-${hostSrc.trimEnd()}
-
-const __GW5_PAYLOADS__ = ${payloadJson};
-startGatewayV5({
-  builtinCarts: __GW5_PAYLOADS__.builtinCarts,
-  fusedPatchbay: __GW5_PAYLOADS__.fusedPatchbay,
-}).catch((err) => {
-  const el = document.getElementById('gw-error');
-  if (el) {
-    el.textContent = err?.message || String(err);
-    el.classList.remove('hidden');
-  }
-});
-  </script>
+  ${scriptBlock}
 </body>
 </html>
 `;
@@ -995,7 +1035,8 @@ function buildTemplateHtml(hostSrc) {
           <div class="min-w-0"><div class="text-xs text-[var(--muted-foreground)]">Min Clearance</div><div id="gw-cad-clear" class="text-xs font-mono tabular-nums text-[var(--foreground)] mt-0.5">—</div></div>
           <div class="min-w-0"><div class="text-xs text-[var(--muted-foreground)]">Conflicts (/101)</div><div id="gw-cad-conflicts" class="text-xs font-mono tabular-nums text-[var(--foreground)] mt-0.5">—</div></div>
           <div class="min-w-0"><div class="text-xs text-[var(--muted-foreground)]">First Conflict</div><div id="gw-cad-first" class="text-xs font-mono tabular-nums text-[var(--foreground)] mt-0.5">—</div></div>
-          <div class="flex items-center justify-start md:justify-end">
+          <div class="flex flex-wrap items-center justify-start md:justify-end gap-1.5">
+            <button type="button" id="gw-cad-export-stl" class="text-xs px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] cursor-pointer whitespace-nowrap">Export .STL</button>
             <button type="button" id="gw-cad-forge-toggle" aria-pressed="false" aria-expanded="false" class="text-xs px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] cursor-pointer whitespace-nowrap">CAD JSON Forge</button>
           </div>
         </div>
@@ -1140,6 +1181,7 @@ function buildTemplateHtml(hostSrc) {
               <div class="flex flex-wrap items-center gap-1.5">
                 <button type="button" id="gw-room-connect" class="text-xs px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] cursor-pointer whitespace-nowrap">Join Room</button>
                 <button type="button" id="gw-room-share" class="text-xs px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] cursor-pointer whitespace-nowrap">Copy Room Link</button>
+                <button type="button" id="gw-room-spectate" aria-pressed="false" class="text-xs px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] cursor-pointer whitespace-nowrap">Spectate: Off</button>
               </div>
             </div>
             <div class="flex flex-wrap items-center justify-between gap-2">
@@ -1199,7 +1241,7 @@ function buildTemplateHtml(hostSrc) {
     <div id="gw-semantic-drawer" class="hidden">
       <section class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3 space-y-2.5">
         <div class="flex flex-wrap items-center justify-between gap-2">
-          <strong class="text-xs font-semibold text-[var(--foreground)]">Semantic / A11y / AI Scene Tree (schema_version: 3)</strong>
+          <strong class="text-xs font-semibold text-[var(--foreground)]">Semantic / A11y / AI Scene Tree (schema_version: 5)</strong>
           <button type="button" id="gw-semantic-copy" class="text-xs px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] cursor-pointer whitespace-nowrap">Copy JSON</button>
         </div>
         <pre id="gw-semantic-json" class="m-0 p-2.5 rounded-lg border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] font-mono text-xs leading-relaxed max-h-72 overflow-auto whitespace-pre-wrap break-words">—</pre>
@@ -1251,9 +1293,9 @@ function checkCommonDomContract(html, hostSrc, label) {
   const htmlMarkup = html.replace(/<script type="module">[\s\S]*<\/script>/, '');
   assert(htmlMarkup.includes('<link rel="icon" href="data:," />'), `${label}: missing favicon data URI`);
 
-  // Verify ALL 108 DOM IDs referenced by web/gateway_v5.js exist in HTML markup.
+  // Verify ALL DOM IDs referenced by web/gateway_v5.js exist in HTML markup.
   const hostIds = [...new Set([...hostSrc.matchAll(/getElementById\(['"]([^'"]+)['"]\)/g)].map((m) => m[1]))].sort();
-  assert(hostIds.length === 108, `${label}: expected 108 DOM IDs in web/gateway_v5.js, found ${hostIds.length}`);
+  assert(hostIds.length >= 108, `${label}: expected >= 108 DOM IDs in web/gateway_v5.js, found ${hostIds.length}`);
   const missingIds = hostIds.filter((id) => !new RegExp(`\\bid="${id}"`).test(htmlMarkup));
   assert(missingIds.length === 0, `${label}: missing DOM IDs: ${missingIds.join(', ')}`);
 
@@ -1366,10 +1408,16 @@ function checkPagesCompliance(html, hostSrc, expectedHashes) {
 const args = process.argv.slice(2);
 const hostSrc = readFileSync(HOST_JS_PATH, 'utf8');
 
-if (args.includes('--build-pages')) {
+if (args.includes('--build-web')) {
+  const html = buildStandaloneHtml(hostSrc, 'web', null);
+  mkdirSync(dirname(WEB_INDEX_PATH), { recursive: true });
+  writeFileSync(WEB_INDEX_PATH, html, 'utf8');
+  const { hostIds } = checkCommonDomContract(html, hostSrc, 'web');
+  console.log(`OK wrote web dev shell: ${WEB_INDEX_PATH} (${Buffer.byteLength(html, 'utf8')} B, ${hostIds.length}/${hostIds.length} DOM IDs)`);
+} else if (args.includes('--build-pages')) {
   const { bundle, expectedHashes } = buildPayloadBundle();
   const payloadJson = JSON.stringify(bundle);
-  const html = buildPagesHtml(hostSrc, payloadJson);
+  const html = buildStandaloneHtml(hostSrc, 'pages', payloadJson);
   mkdirSync(dirname(PAGES_PATH), { recursive: true });
   writeFileSync(PAGES_PATH, html, 'utf8');
   checkPagesCompliance(html, hostSrc, expectedHashes);
@@ -1412,6 +1460,6 @@ if (args.includes('--build-pages')) {
   const finalGz = gzipSync(Buffer.from(packedHtml, 'utf8'), { level: 9 }).length;
   console.log(`OK packed artifact: ${absTarget} (${finalBytes} B raw, ${finalGz} B gzip-9)`);
 } else {
-  console.error('Usage: node scripts/pack_artifact.mjs --build-pages | --check-pages | --build-template | --check-template | --target <artifact.html>');
+  console.error('Usage: node scripts/pack_artifact.mjs --build-web | --build-pages | --check-pages | --build-template | --check-template | --target <artifact.html>');
   process.exit(2);
 }

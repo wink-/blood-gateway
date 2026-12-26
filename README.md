@@ -19,7 +19,7 @@ Captured directly from the zero-CDN GitHub Pages bundle (`docs/index.html`, `Web
 | **Marble Arena — 3D Indexed Mesh Physics** | **CAD Motion Lab + Fused 2-Memory Sparks Patchbay** | **Shader Forge — Dynamic WGSL/GLSL/Compute + Time-Travel** |
 | :---: | :---: | :---: |
 | ![Marble Arena — 3D Indexed Mesh Physics](docs/assets/hero-arena.png) | ![CAD Motion Lab + Fused 2-Memory Sparks Patchbay](docs/assets/hero-patchbay.png) | ![Shader Forge — Dynamic WGSL/GLSL/Compute + Time-Travel](docs/assets/hero-forge.png) |
-| Playable 3D arenas (`640 v / 564 t`, `CMD_DRAW_INDEXED`, `WASD/Arrows + Space + Shift`, WebAudio synth, binary `.STL` export) | `cart_patchbay_fused.wasm` (`2` memories, `0` imports): red folding-leaf contact triggers live sparks + 101-sample sweep bar | Embedded WGSL (`4,517 B`), GLSL ES 3.00 (`3,764 B`), and 64×64 compute WGSL (`1,387 B`) with live editor & Time-Travel scrubber |
+| Playable 3D arenas (`548–610 tris`, `CMD_DRAW_INDEXED`, `WASD/Arrows + Space + Shift`, WebAudio synth, binary `.STL` export) | `cart_patchbay_fused.wasm` (`2` memories, `0` imports): red folding-leaf contact triggers live sparks + 101-sample sweep bar | Embedded WGSL (`4,811 B`), GLSL ES 3.00 (`4,057 B`), and 64×64 compute WGSL (`1,387 B`) with live editor & Time-Travel scrubber |
 
 ```mermaid
 flowchart LR
@@ -42,8 +42,8 @@ flowchart LR
    | `particles` | `1` | Vortex Fluid, Swarm Boids, Orbital Gravity | Up to 65,536 WebGPU compute particles (1-pass / 3-pass) + deterministic CPU SoA fallback (up to 4,096). Also ships specialized GPU-only `dist/cart_particles_gpu.wasm`. |
    | `sdf_raymarch` | `2` | CSG Metaballs, Gyroid Crystal, Boolean Reactor | Blood 3D orbital camera & spring-damped 8-primitive CSG rig emitting 352 B/frame (96 B uniforms + 256 B `BUF_SCENE_AUX`). |
    | `wave_mesh` | `3` | Ripple Basin, Interference Lab, Terrain Synth | Deterministic 2D damped wave PDE solver (`G ≤ 64`, up to 4,096 cells) emitting `[height, nx, nz, energy]` to a lit 3D heightfield mesh. |
-   | `cad_kinematics` | `4` | Folding Leaf (100 mm), Slide & Hinge, Planer Flip Table | Integer-progress 3D kinematics, SAT clash detection, 101-bit sweep mask, and `cart_load_assembly` JSON joint-tree solver. |
-   | `shader_forge` | `5` | Hyperbolic Crystal, Voxel Cathedral, Plasma Vortex | Ships WGSL (`4,517 B`), GLSL ES 3.00 (`3,764 B`), and 64×64 reactive wave compute WGSL (`1,387 B`, `PIPE_CUSTOM_COMPUTE = 101`) inside the `.wasm`. |
+   | `cad_kinematics` | `4` | Folding Leaf (100 mm), Slide & Hinge, Planer Flip Table | Integer-progress 3D kinematics, SAT clash detection, 101-bit sweep mask, binary `.STL` export, and `cart_load_assembly` JSON joint-tree solver. |
+   | `shader_forge` | `5` | Hyperbolic Crystal, Voxel Cathedral, Plasma Vortex | Ships WGSL (`4,811 B`), GLSL ES 3.00 (`4,057 B`), and 64×64 reactive wave compute WGSL (`1,387 B`, `PIPE_CUSTOM_COMPUTE = 101`) inside the `.wasm`. |
    | `marble_arena` | `6` | Foundry Ring, Pinball Gauntlet, Sky Islands | Playable 3D Blood physics game streaming indexed triangle meshes (`CMD_DRAW_INDEXED`, `548–610` tris), keyboard (`WASD/Arrows + Space + Shift`), WebAudio synths, and binary `.STL` export. |
 
 2. **Bring Your Own Mesh & Compute (`ABI v4`)**
@@ -54,40 +54,40 @@ flowchart LR
    Edit **WGSL**, **GLSL ES 3.00** (`#version 300 es` at byte 0), and **Compute WGSL** live in the inspector drawer, click **Compile & Hot-Swap**, toggle FX presets (**Inject CRT + Pulse FX**, **Inject Neon Invert FX**), or **Reset to WASM Source**. Compilation never drops or disposes the active GPU pipeline until the replacement compiles and links cleanly.
 
 4. **Modular `wasmshake fuse` 2-Memory Patchbay (`CAD → Sparks`)**
-   `dist/cart_patchbay_fused.wasm` fuses `cart_cad_kinematics.wasm` and `cart_particles.wasm` into a single `.wasm` module exposing two isolated linear memories (`cad_memory` and `part_memory`), `0` host imports, and safe Identical Code Folding (ICF) — **56,036 B** vs **56,405 B** sum of inputs (**-369 B**). Live CAD conflict contact points drive spark impulses in the particle cartridge across the host patch bus.
+   `dist/cart_patchbay_fused.wasm` fuses `cart_cad_kinematics.wasm` and `cart_particles.wasm` into a single `.wasm` module exposing two isolated linear memories (`cad_memory` and `part_memory`), `0` host imports, and safe Identical Code Folding (ICF) — **56,065 B** vs **56,433 B** sum of inputs (**-368 B**). Live CAD conflict contact points drive spark impulses in the particle cartridge across the host patch bus.
 
 5. **CAD Motion Lab & JSON Assembly Forge**
-   Loads `cad-workshop` Z-up joint trees (`fixed`, `slider`, `hinge`, `parallel`) straight into Blood linear memory via `cart_load_assembly`, running exact 2D XZ SAT + Y-interval overlap clash checks, loop-closure constraint error checks, built-in templates (`slide_hinge`, `four_bar_lift`), and a clickable 101-sample conflict timeline.
+   Loads `cad-workshop` Z-up joint trees (`fixed`, `slider`, `hinge`, `parallel`) straight into Blood linear memory via `cart_load_assembly`, running exact 2D XZ SAT + Y-interval overlap clash checks, loop-closure constraint error checks, built-in templates (`slide_hinge`, `four_bar_lift`), one-click binary `.STL` export (`#gw-cad-export-stl`), and a clickable 101-sample conflict timeline.
 
 6. **Instant Save-State Time-Travel Scrubber**
    Rolling ring buffer (up to 120 snapshots / 12 MB cap) of pre-frame WASM linear memory (`ctrl`, `state`, `uniforms`) paired with exact frame inputs. Scrub to any snapshot, click **Rewind -10**, replay the bit-identical frame, or click **Fork Branch Here** to truncate future history and diverge into a new branch.
 
 7. **32-Byte Lockstep Peer Mirror + Live Cloudflare Durable Object Relay**
-   Strict 32-byte little-endian binary codec (`encodeInputPacket32` / `decodeInputPacket32`, magic `0x4757`, now carrying 6 keyboard bits alongside pointer/mode/unit/action). Mirror locally on an isolated second `WebAssembly.Instance`, test an optional 3-tick jitter delay queue, sync across tabs via `BroadcastChannel`, connect serverless WebRTC DataChannels, or share a `?room=CODE` link powered by the live **Cloudflare Worker + SQLite Durable Object WebSocket Hibernation relay** (`wss://blood-gateway-relay.winkky.workers.dev/room/:code`, health check [`/health`](https://blood-gateway-relay.winkky.workers.dev/health)).
+   Strict 32-byte little-endian binary codec (`encodeInputPacket32` / `decodeInputPacket32`, magic `0x4757`, carrying 6 keyboard bits alongside pointer/mode/unit/action). Mirror locally on an isolated second `WebAssembly.Instance`, test an optional 3-tick jitter delay queue, sync across tabs via `BroadcastChannel`, connect serverless WebRTC DataChannels, or share a `?room=CODE` link powered by the live **Cloudflare Worker + SQLite Durable Object WebSocket Hibernation relay** (`wss://blood-gateway-relay.winkky.workers.dev/room/:code`, health check [`/health`](https://blood-gateway-relay.winkky.workers.dev/health)) with room snapshot sync on join, **Spectate** mode, and batched SQLite relay persistence.
 
-8. **Dual-Sink Semantic Tree (`schema_version: 3`), `#gw5=` Sharing, `Replay Proof` & `hello_cart`**
+8. **Dual-Sink Semantic Tree (`schema_version: 5`), `#gw5=` Sharing, `Replay Proof` & `hello_cart`**
    Zero-allocation `SceneSink.JsonWriter` merges live cartridge state into an inspectable JSON scene tree. Share full setups (including live shader & compute edits) via `#gw5=` compressed URL hashes (backward-compatible with `#gw4=` and `#gw3=`). Build your own cartridge in 60 seconds with [`examples/hello_cart/`](examples/hello_cart/README.md) (`7.6 KB` Brotli, `0` imports) and drag-and-drop it onto **Load Custom .wasm**.
 
 ---
 
 ## Benchmarks
 
-### Gateway v5 (ABI v4, Blood `v0.0.23 #304e45c1`, `wasmshake` `0.9.0` attested)
+### Gateway v5.1 (ABI v4, Blood `v0.0.23 #304e45c1`, `wasmshake` `0.9.0` attested)
 
 | Artifact | Raw | Node `gzip(9)` | `gzip -9 -n` | `brotli(11)` | Notes |
 | --- | ---: | ---: | ---: | ---: | --- |
-| `dist/cart_particles.wasm` | 23,084 B | 10,926 B | 10,728 B | 9,463 B | Shaken (`26,038 B` raw) |
+| `dist/cart_particles.wasm` | 23,112 B | 10,910 B | 10,711 B | 9,416 B | Shaken (`26,070 B` raw) |
 | `dist/cart_particles_gpu.wasm` | 18,432 B | 8,410 B | 8,276 B | 7,181 B | Specialized GPU-only |
 | `dist/cart_sdf_raymarch.wasm` | 18,500 B | 8,715 B | 8,531 B | 7,501 B | Shaken (`21,209 B` raw) |
 | `dist/cart_wave_mesh.wasm` | 18,674 B | 9,020 B | 8,860 B | 7,826 B | Shaken (`21,413 B` raw) |
 | `dist/cart_cad_kinematics.wasm` | 33,321 B | 15,047 B | 14,756 B | 12,743 B | Shaken (`37,199 B` raw) |
-| `dist/cart_shader_forge.wasm` | 38,513 B | 16,236 B | 15,468 B | 13,173 B | WGSL + GLSL + Compute inside |
-| `dist/cart_marble_arena.wasm` | 40,711 B | 17,880 B | 17,644 B | 15,398 B | Playable 3D physics game |
-| `dist/cart_patchbay_fused.wasm` | 56,036 B | 23,260 B | 23,010 B | 19,099 B | **-369 B** vs sum (`7` ICF funcs, 2 mem) |
+| `dist/cart_shader_forge.wasm` | 39,171 B | 15,974 B | 15,204 B | 13,044 B | WGSL + GLSL + Compute inside |
+| `dist/cart_marble_arena.wasm` | 41,747 B | 18,352 B | 18,069 B | 15,790 B | Playable 3D physics game |
+| `dist/cart_patchbay_fused.wasm` | 56,065 B | 23,242 B | 22,984 B | 19,024 B | **-368 B** vs sum (`7` ICF funcs, 2 mem) |
 | `examples/hello_cart/hello_cart.wasm` | 21,022 B | 9,088 B | 8,867 B | 7,568 B | 60-second starter kit |
 
-- **7 runtime payloads combined** (`6` shaken cartridges + `cart_patchbay_fused.wasm`): **`228,839 B` raw** · **`101,084 B` gz9** · **`98,997 B` gzip-9-n** · **`85,203 B` Brotli-11**.
-- **Self-contained GitHub Pages bundle (`docs/index.html`):** **`572,640 B` raw** · **`185,312 B` gzip-9** · **`130,650 B` Brotli-11** (0 external CDN scripts; all 7 payloads SHA-256 verified).
+- **7 runtime payloads combined** (`6` shaken cartridges + `cart_patchbay_fused.wasm`): **`230,590 B` raw** · **`101,260 B` gz9** · **`99,115 B` gzip-9-n** · **`85,344 B` Brotli-11**.
+- **Self-contained GitHub Pages bundle (`docs/index.html`):** **`588,772 B` raw** · **`188,229 B` gzip-9** · **`133,065 B` Brotli-11** (0 external CDN scripts; all 7 payloads SHA-256 verified).
 
 ### Blood `v0.0.19` → `v0.0.23` Compiler Upgrade (Baseline ABI v3 Cartridges)
 
@@ -179,11 +179,10 @@ blood-gateway/
 ├── crates/
 │   └── gw_abi/                 # Shared ABI v4, refinements, GpuSink, SceneSink
 ├── dist/
-│   ├── attest/                 # Static intermediates & wasmshake attestations
+│   ├── attest/                 # wasmshake attestations (*.attest.json)
 │   ├── bridges/                # Generated JS/TS host bridges
 │   ├── cart_*.wasm             # Committed shaken, specialized & fused modules
-│   ├── cart_*.d.ts             # Generated TypeScript module definitions
-│   └── blood_gateway_v5.template.html
+│   └── cart_*.d.ts             # Generated TypeScript module definitions
 ├── docs/
 │   ├── assets/                 # Hero gallery PNGs (arena, patchbay, forge)
 │   └── index.html              # Self-contained single-file GitHub Pages build

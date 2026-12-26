@@ -4,174 +4,496 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <link rel="icon" href="data:," />
-  <title>Blood wasm32 + WebGPU Gateway v5 — Marble Arena, Custom Compute &amp; Live Rooms</title>
+  <title>Blood Gateway v5 — Zero-Import wasm32 + WebGPU/WebGL2 Cartridges</title>
   <style>
     :root {
       --background: #09090b;
       --card: #121216;
+      --card-border: #1f1f26;
       --border: #27272e;
       --foreground: #f4f4f6;
       --muted-foreground: #a1a1aa;
       --primary: #dc2626;
       --primary-foreground: #fff5f5;
+      --success: #10b981;
+      --warning: #f59e0b;
+      --error: #ef4444;
       --mono-bg: #0c0c10;
+      --radius: 10px;
     }
     html.light {
-      --background: #f4f4f6;
+      --background: #f5f5f7;
       --card: #ffffff;
+      --card-border: #e4e4e7;
       --border: #d4d4d8;
       --foreground: #18181b;
       --muted-foreground: #52525b;
       --primary: #b91c1c;
       --primary-foreground: #ffffff;
+      --success: #047857;
+      --warning: #b45309;
+      --error: #dc2626;
       --mono-bg: #f8fafc;
     }
-    * { box-sizing: border-box; }
+    *, *::before, *::after { box-sizing: border-box; }
     body {
       margin: 0;
-      font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+      padding: 12px;
+      font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-size: 12px;
+      line-height: 1.4;
       background: var(--background);
       color: var(--foreground);
-      padding: 16px;
+      -webkit-font-smoothing: antialiased;
     }
-    .shell { max-width: 1180px; margin: 0 auto; display: flex; flex-direction: column; gap: 10px; }
-    .header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 8px; }
-    .title { font-size: 18px; font-weight: 700; letter-spacing: -0.02em; }
-    .sub { font-size: 12px; color: var(--muted-foreground); }
+    .shell {
+      max-width: 1180px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-width: 0;
+    }
+    .header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+      min-width: 0;
+    }
+    .title-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 8px;
+    }
+    h1.title {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      line-height: 1.25;
+      color: var(--foreground);
+    }
+    a.repo-link {
+      font-size: 12px;
+      color: var(--muted-foreground);
+      text-decoration: none;
+      border-bottom: 1px solid var(--border);
+    }
+    a.repo-link:hover,
+    a.repo-link:focus-visible {
+      color: var(--foreground);
+      border-bottom-color: var(--primary);
+    }
+    .sub {
+      margin: 2px 0 0;
+      font-size: 12px;
+      color: var(--muted-foreground);
+    }
+    .group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+    .cart-strip {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      overflow-x: auto;
+      white-space: nowrap;
+      padding-bottom: 2px;
+      min-width: 0;
+      max-width: 100%;
+    }
     .badge {
-      font-size: 11px; font-family: ui-monospace, monospace; padding: 3px 8px;
-      border-radius: 999px; border: 1px solid var(--border); background: var(--card);
+      font-size: 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      padding: 3px 9px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--foreground);
       white-space: nowrap;
     }
+    .badge-muted {
+      border-color: var(--card-border);
+      background: var(--background);
+      color: var(--muted-foreground);
+    }
+    .card {
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--card);
+      padding: 8px 10px;
+      min-width: 0;
+    }
     .bar {
-      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
-      padding: 8px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--card);
-      font-size: 12px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
     }
-    .bar-stack { display: flex; flex-direction: column; gap: 8px; }
-    .stage {
-      position: relative; width: 100%; height: 430px; border-radius: 10px;
-      overflow: hidden; border: 1px solid var(--border); background: var(--card);
-    }
-    #gw-canvas { width: 100%; height: 100%; display: block; cursor: crosshair; touch-action: none; }
-    #gw-peer-canvas {
-      width: 100%; max-width: 360px; aspect-ratio: 16 / 9; display: block;
-      border-radius: 8px; border: 1px solid var(--border); background: var(--mono-bg);
-    }
-    .hud-grid {
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(108px, 1fr));
-      gap: 8px; padding: 10px; border-radius: 10px; border: 1px solid var(--border); background: var(--card);
-      font-size: 12px;
-    }
-    .stat-label { color: var(--muted-foreground); font-size: 11px; }
-    .stat-val { font-family: ui-monospace, monospace; font-variant-numeric: tabular-nums; font-size: 13px; margin-top: 2px; }
-    .controls {
-      display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
-      padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--card);
-      font-size: 12px;
+    .stack-sm {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-width: 0;
     }
     .drawer {
-      display: flex; flex-direction: column; gap: 8px;
-      padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--card);
-      font-size: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 10px 12px;
     }
-    .drawer-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
-    .split { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 10px; }
-    .split-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; }
+    .drawer-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .drawer-head strong {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--foreground);
+    }
     .room-box {
-      display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: 8px;
-      border: 1px solid var(--border); background: var(--mono-bg);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 8px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--mono-bg);
+    }
+    .stage {
+      position: relative;
+      width: 100%;
+      height: 340px;
+      border-radius: var(--radius);
+      overflow: hidden;
+      border: 1px solid var(--border);
+      background: var(--card);
+    }
+    #gw-canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+      cursor: crosshair;
+      touch-action: none;
+    }
+    #gw-peer-canvas {
+      width: 100%;
+      max-width: 360px;
+      aspect-ratio: 16 / 9;
+      display: block;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--mono-bg);
+    }
+    .hud-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+      padding: 10px;
+    }
+    .hud-grid-patch {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+      padding: 10px;
+    }
+    .hud-grid-arena {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+      padding: 10px;
+      align-items: center;
+    }
+    .hud-grid-cad {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+      padding: 10px;
+      align-items: center;
+    }
+    .stat-label {
+      color: var(--muted-foreground);
+      font-size: 12px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .stat-val {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-variant-numeric: tabular-nums;
+      font-size: 12px;
+      color: var(--foreground);
+      margin-top: 2px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .col-span-2 { grid-column: span 2 / span 2; }
+    .text-success { color: var(--success); }
+    .text-warning { color: var(--warning); }
+    .text-error { color: var(--error); }
+    .sliders-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 8px;
+      padding-top: 8px;
+      border-top: 1px solid var(--card-border);
+    }
+    label.slider-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      color: var(--muted-foreground);
+      font-size: 12px;
+      min-width: 0;
+    }
+    label.slider-row > span:first-child { flex-shrink: 0; }
+    label.slider-row > span:last-child {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-variant-numeric: tabular-nums;
+      color: var(--foreground);
+      min-width: 44px;
+      text-align: right;
+      flex-shrink: 0;
+    }
+    label.check-row {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--muted-foreground);
+      font-size: 12px;
+      cursor: pointer;
+    }
+    input[type="range"] {
+      accent-color: var(--primary);
+      width: 100%;
+      max-width: 180px;
+      min-width: 80px;
+    }
+    input[type="checkbox"] { accent-color: var(--primary); }
+    input.text-in {
+      font: inherit;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      padding: 5px 8px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--background);
+      color: var(--foreground);
+      min-width: 0;
+    }
+    #gw-room-url { flex: 1 1 200px; }
+    #gw-room-code { width: 108px; text-transform: uppercase; }
+    #gw-tt-slider {
+      flex: 1 1 180px;
+      max-width: none;
+      min-width: 120px;
+    }
+    .split {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 10px;
+      align-items: start;
+    }
+    .split-3 {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 10px;
+      align-items: start;
     }
     pre.code-box {
-      margin: 0; padding: 10px; border-radius: 8px; border: 1px solid var(--border);
-      background: var(--mono-bg); color: var(--foreground);
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 1.45;
-      max-height: 280px; overflow: auto; white-space: pre-wrap; word-break: break-word;
+      margin: 0;
+      padding: 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--mono-bg);
+      color: var(--foreground);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      line-height: 1.45;
+      max-height: 280px;
+      overflow: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
     }
     textarea.code-edit {
-      width: 100%; min-height: 210px; padding: 10px; border-radius: 8px;
-      border: 1px solid var(--border); background: var(--mono-bg); color: var(--foreground);
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 1.45;
+      width: 100%;
+      min-height: 210px;
+      padding: 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--mono-bg);
+      color: var(--foreground);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      line-height: 1.45;
       resize: vertical;
     }
     textarea#gw-cad-json {
-      width: 100%; min-height: 170px; padding: 10px; border-radius: 8px;
-      border: 1px solid var(--border); background: var(--mono-bg); color: var(--foreground);
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 1.45;
+      width: 100%;
+      min-height: 168px;
+      padding: 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--mono-bg);
+      color: var(--foreground);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      line-height: 1.45;
       resize: vertical;
     }
     textarea#gw-rtc-sdp {
-      width: 100%; min-height: 76px; padding: 8px; border-radius: 8px;
-      border: 1px solid var(--border); background: var(--mono-bg); color: var(--foreground);
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 1.4;
+      width: 100%;
+      min-height: 76px;
+      padding: 8px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--mono-bg);
+      color: var(--foreground);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      line-height: 1.4;
       resize: vertical;
     }
-    input.text-in {
-      font: inherit; font-family: ui-monospace, monospace; font-size: 11px;
-      padding: 5px 8px; border-radius: 6px; border: 1px solid var(--border);
-      background: var(--background); color: var(--foreground); min-width: 0;
-    }
-    #gw-room-url { flex: 1 1 220px; }
-    #gw-room-code { width: 106px; text-transform: uppercase; }
-    .timeline-wrap {
-      display: flex; flex-direction: column; gap: 4px;
-      padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border); background: var(--card);
+    .timeline-scroll {
+      overflow-x: auto;
+      padding: 2px 0;
     }
     #gw-cad-timeline {
-      display: grid; grid-template-columns: repeat(101, minmax(0, 1fr)); gap: 1px;
-      height: 18px; align-items: stretch;
+      display: grid;
+      grid-template-columns: repeat(101, minmax(0, 1fr));
+      gap: 1px;
+      height: 20px;
+      min-width: 303px;
+      align-items: stretch;
     }
     button.gw-tl-cell {
-      padding: 0; margin: 0; min-width: 0; border: 0; border-radius: 1px;
-      background: #10b981; opacity: 0.45; cursor: pointer; transition: transform 80ms ease;
+      padding: 0;
+      margin: 0;
+      min-width: 0;
+      border: 0;
+      border-radius: 1px;
+      background: var(--success);
+      opacity: 0.45;
+      cursor: pointer;
+      transition: transform 80ms ease;
     }
-    button.gw-tl-cell:hover, button.gw-tl-cell:focus-visible { opacity: 1; outline: 1px solid #facc15; z-index: 2; }
+    button.gw-tl-cell:hover,
+    button.gw-tl-cell:focus-visible {
+      opacity: 1;
+      outline: 1px solid var(--warning);
+      z-index: 2;
+    }
     .tape {
-      padding: 8px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--card);
-      font-size: 11px; font-family: ui-monospace, monospace; color: var(--muted-foreground);
-      overflow-x: auto; white-space: nowrap;
+      font-size: 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: var(--muted-foreground);
+      overflow-x: auto;
+      white-space: nowrap;
     }
-    .tape strong { color: var(--foreground); margin-right: 6px; }
-    .group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+    .tape strong {
+      color: var(--foreground);
+      margin-right: 6px;
+    }
     button, .file-btn {
-      font: inherit; padding: 5px 10px; border-radius: 6px; cursor: pointer;
-      border: 1px solid var(--border); background: var(--background); color: var(--foreground);
-      display: inline-flex; align-items: center; gap: 4px;
+      font: inherit;
+      font-size: 12px;
+      padding: 5px 10px;
+      border-radius: 8px;
+      cursor: pointer;
+      border: 1px solid var(--border);
+      background: var(--background);
+      color: var(--foreground);
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      white-space: nowrap;
+      transition: border-color 120ms ease, background 120ms ease;
+    }
+    button:hover,
+    .file-btn:hover {
+      border-color: var(--muted-foreground);
     }
     button[aria-pressed="true"] {
-      background: var(--primary); border-color: var(--primary); color: var(--primary-foreground);
-    }
-    label { display: flex; align-items: center; gap: 6px; color: var(--muted-foreground); }
-    input[type="range"] { accent-color: var(--primary); width: 92px; }
-    #gw-tt-slider { flex: 1 1 200px; min-width: 140px; width: auto; }
-    .hidden { display: none !important; }
-    .sr-only {
-      position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
-      overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+      background: var(--primary);
+      border-color: var(--primary);
+      color: var(--primary-foreground);
     }
     #gw-error {
-      padding: 8px 12px; border-radius: 8px; border: 1px solid #ef4444; color: #fecaca;
-      background: #450a0a; font-size: 12px; font-family: ui-monospace, monospace;
+      padding: 8px 12px;
+      border-radius: var(--radius);
+      border: 1px solid var(--error);
+      background: var(--card);
+      color: var(--error);
+      font-size: 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      word-break: break-word;
+    }
+    .hidden { display: none !important; }
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+    @media (min-width: 640px) {
+      body { padding: 16px; }
+      .stage { height: 420px; }
+      .hud-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .hud-grid-patch { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+      .hud-grid-arena { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+      .hud-grid-cad { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .sliders-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    }
+    @media (min-width: 768px) {
+      .hud-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+      .hud-grid-cad { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+      .split { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .split-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    }
+    @media (min-width: 1024px) {
+      .hud-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
     }
   </style>
 </head>
 <body>
   <div class="shell">
-    <div class="header">
-      <div>
-        <div class="title">Blood wasm32 + WebGPU Gateway v5</div>
-        <div id="gw-tagline" class="sub">ABI v2/v3/v4 cartridges · Marble Arena 3D · Custom Compute · Time-Travel · Cloudflare DO Live Rooms</div>
+    <header class="header">
+      <div style="min-width:0">
+        <div class="title-row">
+          <h1 class="title">Blood Gateway v5</h1>
+          <a class="repo-link" href="https://github.com/wink-/blood-gateway" target="_blank" rel="noopener noreferrer">github.com/wink-/blood-gateway</a>
+        </div>
+        <p id="gw-tagline" class="sub">ABI v2/v3/v4 zero-import cartridges · Marble Arena 3D · Custom Compute · Time-Travel · 32B Lockstep &amp; Live Rooms</p>
       </div>
       <div class="group">
         <span id="gw-active-cart" class="badge">Loading…</span>
         <span id="gw-backend" class="badge">Initializing…</span>
-        <span id="gw-size" class="badge">—</span>
+        <span id="gw-size" class="badge badge-muted">—</span>
+        <button type="button" id="gw-theme-btn" aria-label="Toggle color theme">Light</button>
       </div>
-    </div>
+    </header>
 
-    <div class="bar">
-      <div class="group" role="group" aria-label="Hot-swap cartridge">
-        <span class="sub" style="margin-right:2px">Cartridge:</span>
+    <section class="card bar">
+      <div class="cart-strip" role="group" aria-label="Hot-swap cartridge">
+        <span class="sub" style="margin:0;flex-shrink:0">Cartridge:</span>
         <button type="button" data-cart="particles" aria-pressed="true">Particle Field</button>
         <button type="button" data-cart="sdf_raymarch" aria-pressed="false">3D SDF Raymarcher</button>
         <button type="button" data-cart="wave_mesh" aria-pressed="false">Wave PDE Terrain</button>
@@ -181,250 +503,296 @@
       </div>
       <div class="group">
         <button type="button" id="gw-patchbay-toggle" aria-pressed="false">Patchbay: CAD → Sparks</button>
-        <span id="gw-patchbay-mode" class="badge">Off</span>
+        <span id="gw-patchbay-mode" class="badge badge-muted">Off</span>
         <button type="button" id="gw-audio-toggle" aria-pressed="false">Audio: Off</button>
         <button type="button" id="gw-ls-toggle" aria-pressed="false" aria-expanded="false">Lockstep Peer: Off</button>
       </div>
-    </div>
+    </section>
 
-    <div class="bar">
+    <section class="card bar">
       <div class="group">
         <button type="button" id="gw-record">Record</button>
         <button type="button" id="gw-replay">Replay Proof</button>
-        <span id="gw-replay-status" class="badge">Idle</span>
+        <span id="gw-replay-status" class="badge badge-muted">Idle</span>
       </div>
       <div class="group">
         <button type="button" id="gw-share-url">Share #gw5 URL</button>
-        <span id="gw-share-status" class="badge">Ready</span>
+        <span id="gw-share-status" class="badge badge-muted">Ready</span>
         <label class="file-btn">
           Load Custom .wasm
           <input id="gw-custom-wasm" type="file" accept=".wasm" class="hidden" />
         </label>
       </div>
-    </div>
+    </section>
 
     <div id="gw-error" role="alert" class="hidden"></div>
 
-    <div id="gw-arena-bar" class="hud-grid hidden" aria-live="polite">
-      <div><div class="stat-label">Arena Score</div><div id="gw-arena-score" class="stat-val">0</div></div>
-      <div><div class="stat-label">Orbs</div><div id="gw-arena-orbs" class="stat-val">0 / 0</div></div>
-      <div><div class="stat-label">Combo</div><div id="gw-arena-combo" class="stat-val">0x</div></div>
-      <div><div class="stat-label">Indexed Mesh</div><div id="gw-arena-mesh" class="stat-val">0 v / 0 t</div></div>
-      <div style="display:flex;align-items:center;justify-content:flex-end">
-        <button type="button" id="gw-export-stl">Export .STL</button>
-      </div>
-    </div>
-
-    <div id="gw-patchbay-bar" class="hud-grid hidden" aria-live="polite">
-      <div><div class="stat-label">Patch Bus Status</div><div id="gw-patch-status" class="stat-val">Off</div></div>
-      <div><div class="stat-label">Contact (Y-up)</div><div id="gw-patch-contact" class="stat-val">—</div></div>
-      <div><div class="stat-label">Penetration</div><div id="gw-patch-pen" class="stat-val">—</div></div>
-      <div><div class="stat-label">Constraint Err</div><div id="gw-patch-cerr" class="stat-val">—</div></div>
-    </div>
-
-    <div id="gw-cad-bar" class="bar-stack hidden">
-      <div class="hud-grid" aria-live="polite">
-        <div><div class="stat-label">Progress (int)</div><div id="gw-cad-prog" class="stat-val">—</div></div>
-        <div><div class="stat-label">Angle</div><div id="gw-cad-angle" class="stat-val">—</div></div>
-        <div><div class="stat-label">Min Clearance</div><div id="gw-cad-clear" class="stat-val">—</div></div>
-        <div><div class="stat-label">Conflicts (/101)</div><div id="gw-cad-conflicts" class="stat-val">—</div></div>
-        <div><div class="stat-label">First Conflict</div><div id="gw-cad-first" class="stat-val">—</div></div>
+    <div id="gw-arena-bar" class="hidden">
+      <section class="card hud-grid-arena" aria-live="polite">
+        <div style="min-width:0"><div class="stat-label">Arena Score</div><div id="gw-arena-score" class="stat-val">0</div></div>
+        <div style="min-width:0"><div class="stat-label">Orbs</div><div id="gw-arena-orbs" class="stat-val">0 / 0</div></div>
+        <div style="min-width:0"><div class="stat-label">Combo</div><div id="gw-arena-combo" class="stat-val">0x</div></div>
+        <div style="min-width:0"><div class="stat-label">Indexed Mesh</div><div id="gw-arena-mesh" class="stat-val">0 v / 0 t</div></div>
         <div style="display:flex;align-items:center;justify-content:flex-end">
+          <button type="button" id="gw-export-stl">Export .STL</button>
+        </div>
+      </section>
+    </div>
+
+    <div id="gw-patchbay-bar" class="hidden">
+      <section class="card hud-grid-patch" aria-live="polite">
+        <div style="min-width:0"><div class="stat-label">Patch Bus Status</div><div id="gw-patch-status" class="stat-val">Off</div></div>
+        <div style="min-width:0"><div class="stat-label">Contact (Y-up)</div><div id="gw-patch-contact" class="stat-val">—</div></div>
+        <div style="min-width:0"><div class="stat-label">Penetration</div><div id="gw-patch-pen" class="stat-val text-warning">—</div></div>
+        <div style="min-width:0"><div class="stat-label">Constraint Err</div><div id="gw-patch-cerr" class="stat-val">—</div></div>
+      </section>
+    </div>
+
+    <div id="gw-cad-bar" class="stack-sm hidden">
+      <section class="card hud-grid-cad" aria-live="polite">
+        <div style="min-width:0"><div class="stat-label">Progress (int)</div><div id="gw-cad-prog" class="stat-val">—</div></div>
+        <div style="min-width:0"><div class="stat-label">Angle</div><div id="gw-cad-angle" class="stat-val">—</div></div>
+        <div style="min-width:0"><div class="stat-label">Min Clearance</div><div id="gw-cad-clear" class="stat-val">—</div></div>
+        <div style="min-width:0"><div class="stat-label">Conflicts (/101)</div><div id="gw-cad-conflicts" class="stat-val">—</div></div>
+        <div style="min-width:0"><div class="stat-label">First Conflict</div><div id="gw-cad-first" class="stat-val">—</div></div>
+        <div style="display:flex;align-items:center;justify-content:flex-end;gap:6px;flex-wrap:wrap">
+          <button type="button" id="gw-cad-export-stl">Export .STL</button>
           <button type="button" id="gw-cad-forge-toggle" aria-pressed="false" aria-expanded="false">CAD JSON Forge</button>
         </div>
-      </div>
-      <div class="timeline-wrap">
+      </section>
+      <section class="card stack-sm">
         <div class="drawer-head">
-          <span class="sub">101-Sample Clearance Sweep Timeline (click any bar to scrub &amp; pause)</span>
-          <span class="sub">Green: Clear · Red: Conflict · Gold: Active</span>
+          <span class="sub" style="margin:0">101-Sample Clearance Sweep Timeline (click any bar to scrub &amp; pause)</span>
+          <span class="sub" style="margin:0"><span class="text-success">Clear</span> · <span class="text-error">Conflict</span> · <span class="text-warning">Active</span></span>
         </div>
-        <div id="gw-cad-timeline" role="group" aria-label="101-sample CAD conflict timeline"></div>
-      </div>
+        <div class="timeline-scroll">
+          <div id="gw-cad-timeline" role="group" aria-label="101-sample CAD conflict timeline"></div>
+        </div>
+      </section>
     </div>
 
-    <div id="gw-cad-drawer" class="drawer hidden">
-      <div class="drawer-head">
-        <strong>CAD JSON Assembly Forge</strong>
-        <div id="gw-cad-templates" class="group">
-          <button type="button" data-cad-template="slide_hinge">Linked Slide &amp; Hinge (JSON)</button>
-          <button type="button" data-cad-template="four_bar_lift">Four-Bar Parallel Lift (JSON)</button>
+    <div id="gw-cad-drawer" class="hidden">
+      <section class="card drawer">
+        <div class="drawer-head">
+          <strong>CAD JSON Assembly Forge</strong>
+          <div id="gw-cad-templates" class="group">
+            <button type="button" data-cad-template="slide_hinge">Linked Slide &amp; Hinge (JSON)</button>
+            <button type="button" data-cad-template="four_bar_lift">Four-Bar Parallel Lift (JSON)</button>
+          </div>
         </div>
-      </div>
-      <textarea id="gw-cad-json" spellcheck="false" aria-label="CAD workshop assembly JSON"></textarea>
-      <div class="drawer-head">
-        <div class="group">
-          <button type="button" id="gw-cad-apply">Apply JSON</button>
-          <button type="button" id="gw-cad-revert">Revert Preset</button>
+        <textarea id="gw-cad-json" spellcheck="false" aria-label="CAD workshop assembly JSON"></textarea>
+        <div class="drawer-head">
+          <div class="group">
+            <button type="button" id="gw-cad-apply">Apply JSON</button>
+            <button type="button" id="gw-cad-revert">Revert Preset</button>
+          </div>
+          <span id="gw-cad-json-status" class="badge badge-muted">Built-in preset active</span>
         </div>
-        <span id="gw-cad-json-status" class="badge">Built-in preset active</span>
-      </div>
+      </section>
     </div>
 
     <div class="stage">
       <canvas id="gw-canvas" aria-label="Interactive Blood Gateway v5 canvas. Drag or use WASD/Arrows, Space to jump, Shift to boost."></canvas>
     </div>
 
-    <div id="gw-timetravel-bar" class="bar" aria-label="Instant save-state time-travel scrubber">
-      <div class="group" style="flex:1 1 280px;min-width:220px">
-        <span class="sub" style="white-space:nowrap">Time-Travel:</span>
+    <section id="gw-timetravel-bar" class="card bar" aria-label="Instant save-state time-travel scrubber">
+      <div class="group" style="flex:1 1 260px">
+        <span class="sub" style="margin:0;white-space:nowrap">Time-Travel:</span>
         <input id="gw-tt-slider" type="range" min="0" max="0" step="1" value="0" aria-label="Snapshot scrubber" />
       </div>
       <div class="group">
         <button type="button" id="gw-tt-back">Rewind -10</button>
         <button type="button" id="gw-tt-fork">Fork Branch Here</button>
-        <span id="gw-tt-branch" class="badge">Main</span>
-        <span id="gw-tt-status" class="badge">Snap 0/0</span>
+        <span id="gw-tt-branch" class="badge badge-muted">Main</span>
+        <span id="gw-tt-status" class="badge badge-muted">Snap 0/0</span>
       </div>
-    </div>
+    </section>
 
-    <div class="controls">
-      <div class="group" role="group" aria-label="Cartridge mode">
-        <button type="button" data-mode="0" aria-pressed="true">Mode 0</button>
-        <button type="button" data-mode="1" aria-pressed="false">Mode 1</button>
-        <button type="button" data-mode="2" aria-pressed="false">Mode 2</button>
-      </div>
-      <div class="group">
-        <label><span id="gw-unit-label">Units</span> <input id="gw-count" type="range" min="512" max="4096" step="256" value="2048" /><span id="gw-count-out" class="stat-val">2048</span></label>
-        <label><span id="gw-p0-label">Param 0</span> <input id="gw-gravity" type="range" min="-1" max="1" step="0.05" value="0.25" /><span id="gw-gravity-out" class="stat-val">0.25</span></label>
-        <label><span id="gw-p1-label">Param 1</span> <input id="gw-drag" type="range" min="0" max="4" step="0.05" value="1.15" /><span id="gw-drag-out" class="stat-val">1.15</span></label>
-      </div>
-      <div class="group" style="margin-left:auto">
-        <button type="button" id="gw-splash">Pulse</button>
-        <button type="button" id="gw-step">Step +1</button>
-        <button type="button" id="gw-pause">Pause</button>
-        <button type="button" id="gw-reset">Reset</button>
-        <button type="button" id="gw-loss">Simulate Device Loss</button>
-        <button type="button" id="gw-shader-toggle" aria-pressed="false" aria-expanded="false">Shader Editor</button>
-        <button type="button" id="gw-semantic-toggle" aria-pressed="false" aria-expanded="false">Semantic JSON</button>
-      </div>
-    </div>
-
-    <div class="hud-grid" aria-live="polite">
-      <div><div class="stat-label">WASM Imports</div><div id="gw-imports" class="stat-val">—</div></div>
-      <div><div class="stat-label">Hot-Swaps</div><div id="gw-swaps" class="stat-val">0</div></div>
-      <div><div class="stat-label">cart_plan_frame</div><div id="gw-plan-us" class="stat-val">—</div></div>
-      <div><div class="stat-label">FPS</div><div id="gw-fps" class="stat-val">—</div></div>
-      <div><div class="stat-label">Upload / Frame</div><div id="gw-upload" class="stat-val">—</div></div>
-      <div><div class="stat-label">Ring Slot</div><div id="gw-ring" class="stat-val">—</div></div>
-      <div><div class="stat-label">In-Flight / Retired</div><div id="gw-fences" class="stat-val">—</div></div>
-      <div><div class="stat-label">Device Gen</div><div id="gw-devgen" class="stat-val">1</div></div>
-      <div><div class="stat-label">Compute Passes</div><div id="gw-passes" class="stat-val">0</div></div>
-      <div><div class="stat-label">Tick</div><div id="gw-ticks" class="stat-val">0</div></div>
-      <div><div class="stat-label">FNV-1a Hash</div><div id="gw-hash" class="stat-val">—</div></div>
-    </div>
-
-    <div class="tape"><strong>Blood Cmd Tape:</strong><span id="gw-tape">—</span></div>
-
-    <div id="gw-lockstep-drawer" class="drawer hidden">
-      <div class="drawer-head">
-        <strong>Lockstep 32-Byte Peer Mirror (Isolated 2nd WASM Instance)</strong>
+    <section class="card stack-sm">
+      <div class="bar">
+        <div class="group" role="group" aria-label="Cartridge mode">
+          <button type="button" data-mode="0" aria-pressed="true">Mode 0</button>
+          <button type="button" data-mode="1" aria-pressed="false">Mode 1</button>
+          <button type="button" data-mode="2" aria-pressed="false">Mode 2</button>
+        </div>
         <div class="group">
-          <span id="gw-ls-status" class="badge">Off</span>
-          <span id="gw-ls-bw" class="badge">32 B/pkt · 0.0 KB/s · 0 pkts</span>
+          <button type="button" id="gw-splash">Pulse</button>
+          <button type="button" id="gw-step">Step +1</button>
+          <button type="button" id="gw-pause">Pause</button>
+          <button type="button" id="gw-reset">Reset</button>
+          <button type="button" id="gw-loss">Simulate Device Loss</button>
+          <button type="button" id="gw-shader-toggle" aria-pressed="false" aria-expanded="false">Shader Editor</button>
+          <button type="button" id="gw-semantic-toggle" aria-pressed="false" aria-expanded="false">Semantic JSON</button>
         </div>
       </div>
-      <div class="split" style="align-items:start">
-        <div style="display:flex;flex-direction:column;gap:8px">
-          <canvas id="gw-peer-canvas" width="320" height="180" aria-label="Lockstep Peer B isolated WASM mirror canvas"></canvas>
-          <span id="gw-ls-hashes" class="badge" style="white-space:normal">A: — · B: —</span>
+      <div class="sliders-grid">
+        <label class="slider-row">
+          <span id="gw-unit-label">Units</span>
+          <input id="gw-count" type="range" min="512" max="4096" step="256" value="2048" />
+          <span id="gw-count-out">2048</span>
+        </label>
+        <label class="slider-row">
+          <span id="gw-p0-label">Param 0</span>
+          <input id="gw-gravity" type="range" min="-1" max="1" step="0.05" value="0.25" />
+          <span id="gw-gravity-out">0.25</span>
+        </label>
+        <label class="slider-row">
+          <span id="gw-p1-label">Param 1</span>
+          <input id="gw-drag" type="range" min="0" max="4" step="0.05" value="1.15" />
+          <span id="gw-drag-out">1.15</span>
+        </label>
+      </div>
+    </section>
+
+    <section class="card hud-grid" aria-live="polite">
+      <div style="min-width:0"><div class="stat-label">WASM Imports</div><div id="gw-imports" class="stat-val text-success">—</div></div>
+      <div style="min-width:0"><div class="stat-label">Hot-Swaps</div><div id="gw-swaps" class="stat-val">0</div></div>
+      <div style="min-width:0"><div class="stat-label">cart_plan_frame</div><div id="gw-plan-us" class="stat-val">—</div></div>
+      <div style="min-width:0"><div class="stat-label">FPS</div><div id="gw-fps" class="stat-val">—</div></div>
+      <div style="min-width:0"><div class="stat-label">Upload / Frame</div><div id="gw-upload" class="stat-val">—</div></div>
+      <div style="min-width:0"><div class="stat-label">Ring Slot</div><div id="gw-ring" class="stat-val">—</div></div>
+      <div style="min-width:0"><div class="stat-label">In-Flight / Retired</div><div id="gw-fences" class="stat-val">—</div></div>
+      <div style="min-width:0"><div class="stat-label">Device Gen</div><div id="gw-devgen" class="stat-val">1</div></div>
+      <div style="min-width:0"><div class="stat-label">Compute Passes</div><div id="gw-passes" class="stat-val">0</div></div>
+      <div style="min-width:0"><div class="stat-label">Tick</div><div id="gw-ticks" class="stat-val">0</div></div>
+      <div class="col-span-2" style="min-width:0"><div class="stat-label">FNV-1a Hash</div><div id="gw-hash" class="stat-val">—</div></div>
+    </section>
+
+    <div class="card tape"><strong>Blood Cmd Tape:</strong><span id="gw-tape">—</span></div>
+
+    <div id="gw-lockstep-drawer" class="hidden">
+      <section class="card drawer">
+        <div class="drawer-head">
+          <strong>Lockstep 32-Byte Peer Mirror (Isolated 2nd WASM Instance)</strong>
           <div class="group">
-            <label><input id="gw-ls-jitter" type="checkbox" /> 3-tick jitter delay queue</label>
-            <button type="button" id="gw-ls-bcast" aria-pressed="false">BroadcastChannel: Off</button>
+            <span id="gw-ls-status" class="badge badge-muted">Off</span>
+            <span id="gw-ls-bw" class="badge badge-muted">32 B/pkt · 0.0 KB/s · 0 pkts</span>
           </div>
         </div>
-        <div style="display:flex;flex-direction:column;gap:8px">
-          <div class="room-box">
+        <div class="split">
+          <div class="stack-sm">
+            <canvas id="gw-peer-canvas" width="320" height="180" aria-label="Lockstep Peer B isolated WASM mirror canvas"></canvas>
+            <span id="gw-ls-hashes" class="badge badge-muted" style="white-space:normal">A: — · B: —</span>
+            <div class="group">
+              <label class="check-row"><input id="gw-ls-jitter" type="checkbox" /> 3-tick jitter delay queue</label>
+              <button type="button" id="gw-ls-bcast" aria-pressed="false">BroadcastChannel: Off</button>
+            </div>
+          </div>
+          <div class="stack-sm">
+            <div class="room-box">
+              <div class="drawer-head">
+                <span class="stat-label">Cloudflare Durable Object Live Room (WebSocket 32B Relay)</span>
+                <span id="gw-room-status" class="badge badge-muted">Offline</span>
+              </div>
+              <div class="group">
+                <input id="gw-room-url" class="text-in" type="url" value="https://blood-gateway-relay.winkky.workers.dev" aria-label="Relay worker URL" />
+                <input id="gw-room-code" class="text-in" type="text" placeholder="ROOM42" aria-label="Room code" />
+              </div>
+              <div class="group">
+                <button type="button" id="gw-room-connect">Join Room</button>
+                <button type="button" id="gw-room-share">Copy Room Link</button>
+                <button type="button" id="gw-room-spectate" aria-pressed="false">Spectate: Off</button>
+              </div>
+            </div>
             <div class="drawer-head">
-              <span class="stat-label">Cloudflare Durable Object Live Room (WebSocket 32B Relay)</span>
-              <span id="gw-room-status" class="badge">Offline</span>
+              <span class="stat-label">Serverless WebRTC DataChannel (manual SDP exchange)</span>
+              <span id="gw-rtc-status" class="badge badge-muted">Idle</span>
             </div>
             <div class="group">
-              <input id="gw-room-url" class="text-in" type="url" value="https://blood-gateway-relay.winkky.workers.dev" aria-label="Relay worker URL" />
-              <input id="gw-room-code" class="text-in" type="text" placeholder="ROOM42" aria-label="Room code" />
+              <button type="button" id="gw-rtc-offer">Create Offer</button>
+              <button type="button" id="gw-rtc-answer">Accept Offer → Answer</button>
+              <button type="button" id="gw-rtc-apply">Apply Answer</button>
             </div>
-            <div class="group">
-              <button type="button" id="gw-room-connect">Join Room</button>
-              <button type="button" id="gw-room-share">Copy Room Link</button>
-            </div>
+            <textarea id="gw-rtc-sdp" spellcheck="false" placeholder="Base64url SDP Offer / Answer appears here for copy-paste serverless WebRTC sync…" aria-label="WebRTC SDP Offer or Answer"></textarea>
           </div>
-          <div class="drawer-head">
-            <span class="stat-label">Serverless WebRTC DataChannel (manual SDP exchange)</span>
-            <span id="gw-rtc-status" class="badge">Idle</span>
-          </div>
-          <div class="group">
-            <button type="button" id="gw-rtc-offer">Create Offer</button>
-            <button type="button" id="gw-rtc-answer">Accept Offer → Answer</button>
-            <button type="button" id="gw-rtc-apply">Apply Answer</button>
-          </div>
-          <textarea id="gw-rtc-sdp" spellcheck="false" placeholder="Base64url SDP Offer / Answer appears here for copy-paste serverless WebRTC sync…" aria-label="WebRTC SDP Offer or Answer"></textarea>
         </div>
-      </div>
+      </section>
     </div>
 
-    <div id="gw-shader-drawer" class="drawer hidden">
-      <div class="drawer-head">
-        <strong>Live WGSL / GLSL / Compute Shader Editor &amp; Hot-Swap</strong>
-        <span id="gw-shader-status" class="badge">Ready</span>
-      </div>
-      <div class="group">
-        <button type="button" id="gw-shader-compile">Compile &amp; Hot-Swap</button>
-        <button type="button" id="gw-shader-reset">Reset to WASM Source</button>
-        <button type="button" id="gw-shader-fx-crt">Inject CRT + Pulse FX</button>
-        <button type="button" id="gw-shader-fx-invert">Inject Neon Invert FX</button>
-        <span class="sub">Read via cart_shader_wgsl(100) / cart_shader_glsl(100) / cart_compute_wgsl(101); keeps last working pipeline on syntax error</span>
-      </div>
-      <div class="split-3">
-        <div style="display:flex;flex-direction:column;gap:6px">
-          <div class="drawer-head">
-            <span class="stat-label">WGSL (WebGPU)</span>
-            <span id="gw-shader-wgsl-size" class="badge">0 B</span>
-          </div>
-          <textarea id="gw-shader-wgsl" class="code-edit" spellcheck="false" aria-label="Live WGSL fragment shader source"></textarea>
+    <div id="gw-shader-drawer" class="hidden">
+      <section class="card drawer">
+        <div class="drawer-head">
+          <strong>Live WGSL / GLSL / Compute Shader Editor &amp; Hot-Swap</strong>
+          <span id="gw-shader-status" class="badge badge-muted">Ready</span>
         </div>
-        <div style="display:flex;flex-direction:column;gap:6px">
-          <div class="drawer-head">
-            <span class="stat-label">GLSL ES 3.00 (WebGL2)</span>
-            <span id="gw-shader-glsl-size" class="badge">0 B</span>
-          </div>
-          <textarea id="gw-shader-glsl" class="code-edit" spellcheck="false" aria-label="Live GLSL ES 3.00 fragment shader source"></textarea>
+        <div class="group">
+          <button type="button" id="gw-shader-compile">Compile &amp; Hot-Swap</button>
+          <button type="button" id="gw-shader-reset">Reset to WASM Source</button>
+          <button type="button" id="gw-shader-fx-crt">Inject CRT + Pulse FX</button>
+          <button type="button" id="gw-shader-fx-invert">Inject Neon Invert FX</button>
+          <span class="sub" style="margin:0">Read via cart_shader_wgsl(100) / cart_shader_glsl(100) / cart_compute_wgsl(101); keeps last working pipeline on syntax error</span>
         </div>
-        <div style="display:flex;flex-direction:column;gap:6px">
-          <div class="drawer-head">
-            <span class="stat-label">Compute WGSL (PIPE_CUSTOM_COMPUTE=101)</span>
-            <span id="gw-shader-compute-size" class="badge">0 B</span>
+        <div class="split-3">
+          <div class="stack-sm">
+            <div class="drawer-head">
+              <span class="stat-label">WGSL (WebGPU)</span>
+              <span id="gw-shader-wgsl-size" class="badge badge-muted">0 B</span>
+            </div>
+            <textarea id="gw-shader-wgsl" class="code-edit" spellcheck="false" aria-label="Live WGSL fragment shader source"></textarea>
           </div>
-          <textarea id="gw-shader-compute" class="code-edit" spellcheck="false" aria-label="Live custom WebGPU compute shader source"></textarea>
+          <div class="stack-sm">
+            <div class="drawer-head">
+              <span class="stat-label">GLSL ES 3.00 (WebGL2)</span>
+              <span id="gw-shader-glsl-size" class="badge badge-muted">0 B</span>
+            </div>
+            <textarea id="gw-shader-glsl" class="code-edit" spellcheck="false" aria-label="Live GLSL ES 3.00 fragment shader source"></textarea>
+          </div>
+          <div class="stack-sm">
+            <div class="drawer-head">
+              <span class="stat-label">Compute WGSL (PIPE_CUSTOM_COMPUTE=101)</span>
+              <span id="gw-shader-compute-size" class="badge badge-muted">0 B</span>
+            </div>
+            <textarea id="gw-shader-compute" class="code-edit" spellcheck="false" aria-label="Live custom WebGPU compute shader source"></textarea>
+          </div>
         </div>
-      </div>
+      </section>
     </div>
 
-    <div id="gw-semantic-drawer" class="drawer hidden">
-      <div class="drawer-head">
-        <strong>Semantic / A11y / AI Scene Tree (schema_version: 3)</strong>
-        <button type="button" id="gw-semantic-copy">Copy JSON</button>
-      </div>
-      <pre id="gw-semantic-json" class="code-box">—</pre>
+    <div id="gw-semantic-drawer" class="hidden">
+      <section class="card drawer">
+        <div class="drawer-head">
+          <strong>Semantic / A11y / AI Scene Tree (schema_version: 5)</strong>
+          <button type="button" id="gw-semantic-copy">Copy JSON</button>
+        </div>
+        <pre id="gw-semantic-json" class="code-box">—</pre>
+      </section>
     </div>
 
     <div id="gw-live-announce" class="sr-only" aria-live="polite"></div>
   </div>
   <script type="module">
-    import { startGatewayV5 } from './gateway_v5.js';
-    startGatewayV5({
-      builtinCarts: [
-        { id: 'particles', url: '../dist/cart_particles.wasm' },
-        { id: 'sdf_raymarch', url: '../dist/cart_sdf_raymarch.wasm' },
-        { id: 'wave_mesh', url: '../dist/cart_wave_mesh.wasm' },
-        { id: 'cad_kinematics', url: '../dist/cart_cad_kinematics.wasm' },
-        { id: 'shader_forge', url: '../dist/cart_shader_forge.wasm' },
-        { id: 'marble_arena', url: '../dist/cart_marble_arena.wasm' },
-      ],
-      fusedPatchbay: { url: '../dist/cart_patchbay_fused.wasm' },
-    }).catch((err) => {
-      const el = document.getElementById('gw-error');
-      el.textContent = err?.message || String(err);
-      el.classList.remove('hidden');
-    });
+import { startGatewayV5 } from './gateway_v5.js';
+const themeBtn = document.getElementById('gw-theme-btn');
+if (themeBtn) {
+  const syncLabel = () => {
+    const isLight = document.documentElement.classList.contains('light');
+    themeBtn.textContent = isLight ? 'Dark' : 'Light';
+    themeBtn.setAttribute('aria-pressed', isLight ? 'true' : 'false');
+  };
+  themeBtn.addEventListener('click', () => {
+    document.documentElement.classList.toggle('light');
+    syncLabel();
+    window.dispatchEvent(new Event('themechange'));
+  });
+  syncLabel();
+}
+startGatewayV5({
+  builtinCarts: [
+    { id: 'particles', url: '../dist/cart_particles.wasm' },
+    { id: 'sdf_raymarch', url: '../dist/cart_sdf_raymarch.wasm' },
+    { id: 'wave_mesh', url: '../dist/cart_wave_mesh.wasm' },
+    { id: 'cad_kinematics', url: '../dist/cart_cad_kinematics.wasm' },
+    { id: 'shader_forge', url: '../dist/cart_shader_forge.wasm' },
+    { id: 'marble_arena', url: '../dist/cart_marble_arena.wasm' },
+  ],
+  fusedPatchbay: { url: '../dist/cart_patchbay_fused.wasm' },
+}).catch((err) => {
+  const el = document.getElementById('gw-error');
+  if (el) {
+    el.textContent = err?.message || String(err);
+    el.classList.remove('hidden');
+  }
+});
   </script>
 </body>
 </html>

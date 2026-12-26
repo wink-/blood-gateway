@@ -114,11 +114,11 @@ priv fn pack_cpu_frame(
     let off_y: u64 = n
     let off_vx: u64 = n * 2
     let off_vy: u64 = n * 3
+    let off_phase: u64 = n * 4
     let off_size: u64 = n * 5
     let off_hue: u64 = n * 6
     let off_energy: u64 = n * 7
 
-    let mode_f: f32 = mode.to_f32()
     let speed_sum: f32 = 0.0
     let max_energy: f32 = 0.0
     let hash: u64 = gw_abi.FNV_OFFSET
@@ -128,6 +128,7 @@ priv fn pack_cpu_frame(
         let y: f32 = state[off_y + i]
         let vx: f32 = state[off_vx + i]
         let vy: f32 = state[off_vy + i]
+        let phase: f32 = state[off_phase + i]
         let sz: f32 = state[off_size + i]
         let hue: f32 = state[off_hue + i]
         let energy: f32 = state[off_energy + i]
@@ -137,10 +138,10 @@ priv fn pack_cpu_frame(
         aux[base + 1] = y
         aux[base + 2] = vx
         aux[base + 3] = vy
-        aux[base + 4] = sz
-        aux[base + 5] = hue
-        aux[base + 6] = energy
-        aux[base + 7] = mode_f
+        aux[base + 4] = phase
+        aux[base + 5] = sz
+        aux[base + 6] = hue
+        aux[base + 7] = energy
 
         let spd: f32 = std.f32.sqrt(vx * vx + vy * vy)
         speed_sum += spd

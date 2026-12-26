@@ -1,7 +1,7 @@
 // Blood Gateway v5 — Zero-build-step Cloudflare Worker + SQLite Durable Object
 // WebSocket Hibernation Relay for 32-byte lockstep multiplayer.
 //
-// Wire contract matches web/gateway_v4.js encodeInputPacket32 / decodeInputPacket32:
+// Wire contract matches web/gateway_v5.js encodeInputPacket32 / decodeInputPacket32:
 //   - Binary frames: strictly 32 bytes, uint16 LE magic at offset 0 === 0x4757 ("GW").
 //   - JSON control frames: strictly <= 1024 UTF-8 bytes;
 //     { type: "hello" | "state_sync" | "ping", cart?, mode?, seed?, seq?, hash? }.
@@ -14,6 +14,9 @@ const LOCKSTEP_MAGIC = 0x4757;
 const LOCKSTEP_PACKET_BYTES = 32;
 const MAX_CONTROL_BYTES = 1024;
 const MAX_PEERS_PER_ROOM = 16;
+const PACKET_FLUSH_COUNT = 300;
+const PACKET_FLUSH_MS = 10_000;
+const PACKET_FLUSH_ALARM_MS = 15_000;
 const ROOM_CODE_RE = /^[A-Z0-9_-]{3,24}$/;
 const CART_NAME_RE = /^[A-Za-z0-9._-]{1,64}$/;
 const HASH_RE = /^(0x)?[0-9a-fA-F]{1,64}$/;
@@ -206,6 +209,8 @@ function writeAttachment(ws, att) {
 export class RoomRelay extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
+    this._pendingPackets = 0;
+    this._lastFlushMs = Date.now();
     this.ctx.blockConcurrencyWhile(async () => {
       this.ctx.storage.sql.exec(`
         CREATE TABLE IF NOT EXISTS rooms (
@@ -247,6 +252,7 @@ export class RoomRelay extends DurableObject {
   }
 
   _persistMeta(meta, now) {
+    this._flushPendingPackets(now);
     this.ctx.storage.sql.exec(
       `UPDATE rooms
        SET cart = COALESCE(?, cart),
@@ -265,14 +271,24 @@ export class RoomRelay extends DurableObject {
     );
   }
 
-  _incrementPacketsRelayed(now) {
+  _flushPendingPackets(now = Date.now()) {
+    if (this._pendingPackets <= 0) return false;
+    const delta = this._pendingPackets;
+    this._pendingPackets = 0;
+    this._lastFlushMs = now;
     this.ctx.storage.sql.exec(
       `UPDATE rooms
-       SET packets_relayed = COALESCE(packets_relayed, 0) + 1,
+       SET packets_relayed = COALESCE(packets_relayed, 0) + ?,
            updated_at = ?
        WHERE id = 1`,
+      delta,
       now
     );
+    return true;
+  }
+
+  async alarm() {
+    this._flushPendingPackets(Date.now());
   }
 
   _openPeers(excludeWs = null) {
@@ -340,6 +356,8 @@ export class RoomRelay extends DurableObject {
       const joinedAt = Date.now();
       server.serializeAttachment({ peerId, joinedAt, room });
 
+      this._flushPendingPackets(joinedAt);
+      const row = this._readRoomRow();
       const peerCount = existing.length + 1;
       safeSend(
         server,
@@ -348,6 +366,11 @@ export class RoomRelay extends DurableObject {
           peerId,
           peers: peerCount,
           room,
+          cart: row.cart ?? null,
+          mode: row.mode ?? 0,
+          seed: row.seed ?? 0,
+          last_seq: row.last_seq ?? 0,
+          last_hash: row.last_hash ?? null,
         })
       );
 
@@ -368,6 +391,7 @@ export class RoomRelay extends DurableObject {
       return jsonResponse({ error: "Method not allowed" }, 405);
     }
 
+    this._flushPendingPackets(Date.now());
     const row = this._readRoomRow();
     const peers = this._openPeers().length;
     return jsonResponse({
@@ -395,7 +419,20 @@ export class RoomRelay extends DurableObject {
         safeSend(ws, JSON.stringify({ type: "error", reason: "invalid_packet32" }));
         return;
       }
-      this._incrementPacketsRelayed(Date.now());
+      const now = Date.now();
+      this._pendingPackets += 1;
+      if (this._pendingPackets >= PACKET_FLUSH_COUNT || (now - this._lastFlushMs) >= PACKET_FLUSH_MS) {
+        this._flushPendingPackets(now);
+      } else if (this._pendingPackets === 1 && typeof this.ctx.storage?.setAlarm === "function") {
+        try {
+          const maybePromise = this.ctx.storage.setAlarm(now + PACKET_FLUSH_ALARM_MS);
+          if (maybePromise && typeof maybePromise.catch === "function") {
+            maybePromise.catch(() => {});
+          }
+        } catch {
+          // Ignore alarm scheduling failures in restricted mock/runtime contexts.
+        }
+      }
       this._broadcast(packet32, ws);
       return;
     }
@@ -463,11 +500,13 @@ export class RoomRelay extends DurableObject {
   }
 
   async webSocketClose(ws, code, reason, wasClean) {
+    this._flushPendingPackets(Date.now());
     safeClose(ws, code, reason);
     this._notifyPeerLeft(ws, "peer_left", { code, wasClean });
   }
 
   async webSocketError(ws, error) {
+    this._flushPendingPackets(Date.now());
     const att = readAttachment(ws);
     logError("ws_error", error, {
       room: typeof att.room === "string" ? att.room : "UNKNOWN",

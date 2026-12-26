@@ -297,6 +297,69 @@ priv fn query_support(mode: u32, x: f32, z: f32, my: f32, mut out: [f32]) -> u32
     }
 }
 
+// Resolves horizontal circle-vs-AABB bounce against the vertical slab edge of a floating island.
+// `pos_vel` layout: [mx, my, mz, vx, vz].
+priv fn collide_island_sides(
+    mut pos_vel: [f32],
+    x0: f32,
+    x1: f32,
+    z0: f32,
+    z1: f32,
+    y_bot: f32,
+    y_top: f32,
+    bounce_param: f32,
+) {
+    let mx: f32 = pos_vel[0]
+    let my: f32 = pos_vel[1]
+    let mz: f32 = pos_vel[2]
+    if !(my + MARBLE_R > y_bot && my - MARBLE_R < y_top - 0.06) {
+        return
+    }
+    let vx: f32 = pos_vel[3]
+    let vz: f32 = pos_vel[4]
+    let cx: f32 = gw_abi.clamp_f32(mx, x0, x1)
+    let cz: f32 = gw_abi.clamp_f32(mz, z0, z1)
+    let rest: f32 = bounce_param * 0.65
+
+    if mx == cx && mz == cz {
+        let dl: f32 = mx - x0
+        let dr: f32 = x1 - mx
+        let db: f32 = mz - z0
+        let df: f32 = z1 - mz
+        if dl <= dr && dl <= db && dl <= df {
+            pos_vel[0] = x0 - MARBLE_R
+            if vx > 0.0 { pos_vel[3] = -vx * rest }
+        } else if dr <= dl && dr <= db && dr <= df {
+            pos_vel[0] = x1 + MARBLE_R
+            if vx < 0.0 { pos_vel[3] = -vx * rest }
+        } else if db <= df {
+            pos_vel[2] = z0 - MARBLE_R
+            if vz > 0.0 { pos_vel[4] = -vz * rest }
+        } else {
+            pos_vel[2] = z1 + MARBLE_R
+            if vz < 0.0 { pos_vel[4] = -vz * rest }
+        }
+        return
+    }
+
+    let dx: f32 = mx - cx
+    let dz: f32 = mz - cz
+    let d2: f32 = dx * dx + dz * dz
+    if d2 < MARBLE_R * MARBLE_R {
+        let dist: f32 = std.f32.sqrt(d2)
+        let nx: f32 = if dist > 0.0001 { dx / dist } else { 0.0 }
+        let nz: f32 = if dist > 0.0001 { dz / dist } else { 1.0 }
+        pos_vel[0] = cx + nx * MARBLE_R
+        pos_vel[2] = cz + nz * MARBLE_R
+        let vn: f32 = vx * nx + vz * nz
+        if vn < 0.0 {
+            let imp: f32 = -(1.0 + rest) * vn
+            pos_vel[3] = vx + nx * imp
+            pos_vel[4] = vz + nz * imp
+        }
+    }
+}
+
 priv fn sync_orb_mask(mut state: [f32]) -> u32 {
     let mask: u32 = 0u32
     let count: u32 = 0u32
@@ -909,7 +972,7 @@ pub fn plan_frame_with_sink(
             }
             // Ramp steep back wall and vertical side walls guard when beneath ramp surface.
             let in_ramp_x: bool = (mx >= -3.9 && mx <= -2.3) || (mx >= 2.3 && mx <= 3.9)
-            if in_ramp_x && my - MARBLE_R < 0.42 && mz < -1.4 && mz > -1.4 - MARBLE_R && vz > 0.0 {
+            if in_ramp_x && my - MARBLE_R < 0.72 && mz < -1.4 && mz > -1.4 - MARBLE_R && vz > 0.0 {
                 mz = -1.4 - MARBLE_R
                 vz = -vz * bounce_param * 0.55
             }
@@ -957,6 +1020,17 @@ pub fn plan_frame_with_sink(
                     if snd_int < 0.85 { snd_int = 0.85 }
                 }
             }
+        } else {
+            // Sky Islands (Mode 2): horizontal side-wall bounce on all 4 floating slab edges.
+            let pv: [f32; 5] = [mx, my, mz, vx, vz]
+            collide_island_sides(mut pv, -2.2, 2.2, 1.2, 4.6, -0.55, 0.0, bounce_param)
+            collide_island_sides(mut pv, -4.5, -0.8, -2.5, 0.4, -0.15, 0.42, bounce_param)
+            collide_island_sides(mut pv, 0.8, 4.5, -2.5, 0.4, -0.15, 0.42, bounce_param)
+            collide_island_sides(mut pv, -2.4, 2.4, -6.6, -3.2, 0.30, 0.92, bounce_param)
+            mx = pv[0]
+            mz = pv[2]
+            vx = pv[3]
+            vz = pv[4]
         }
 
         // Ground & ramp support resolution.

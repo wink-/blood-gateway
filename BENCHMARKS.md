@@ -211,3 +211,27 @@ Measured on Linux (`Node v22.23.5`, `clang-20`, `wasm-ld-20`, Blood `v0.0.23 (#3
 | `cart_marble_arena.wasm` | `0x7c96376b164add3e` | `0x2846192d2d567eaf` | 40/40 lockstep with 6-bit keyboard mask, `.STL` export |
 | `examples/hello_cart/hello_cart.wasm` | `0x6cfc1fdc0b798295` | `0x5da1041bddfe6159` | ABI v4 drag-and-drop starter cartridge |
 | `cart_patchbay_fused.wasm` | `cad=0x77f4b636d992eafb` · `part=0xc6147387afd99d05` | — | 2 isolated linear memories, CAD contact → spark burst |
+
+---
+
+## 7. Gateway v5.1 Hardening & Polish (ABI v4, Blood `v0.0.23`)
+
+Post-audit hardening covering particle CPU/GPU layout unification, Lipschitz-continuous `Voxel Cathedral` SDF (`floor(q)`/`fract()` removed, clamped banded capitals, step relaxation `0.65`), `Sky Islands` side-wall collision, homogeneous `w = cz` perspective-correct projection in WebGPU/WebGL2 wave & CAD shaders, full 64 KB `BUF_SCENE_AUX` exposure, `clearCustomStorage()` resets, binary `.STL` export for CAD assemblies (`#gw-cad-export-stl`), custom CAD `Replay Proof` reloading, Marble Arena drag-vs-jump separation, `schema_version: 5` Semantic JSON, batched SQLite DO relay persistence (`PACKET_FLUSH_COUNT = 300`, `PACKET_FLUSH_MS = 10_000`), `welcome` room snapshot sync, and `Spectate` mode.
+
+- **Verification:** `49/49` Blood tests (`43` workspace + `6` `examples/hello_cart`), `11/11` Cloudflare DO relay tests (`cloudflare/relay-worker/test/relay.test.mjs`), `node tests/verify_v5.mjs` extended with particle parity, shader checks, Mode 2 wall bounce, and CAD `.STL` + custom replay proof, `110/110` DOM IDs across `web/index.html`, `docs/index.html`, `dist/blood_gateway_v5.template.html`, and standalone artifact.
+- **Updated `.wasm` sizes (`raw` / Node `gzip(9)` / `gzip -9 -n` / `brotli(11)`):**
+  - `dist/raw/cart_particles.wasm`: `26,070 B` / `11,589 B` / `11,394 B` / `10,060 B`
+  - `dist/cart_particles.wasm`: `23,112 B` / `10,910 B` / `10,711 B` / `9,416 B`
+  - `dist/raw/cart_shader_forge.wasm`: `43,265 B` / `16,742 B` / `15,988 B` / `13,667 B`
+  - `dist/cart_shader_forge.wasm`: `39,171 B` / `15,974 B` / `15,204 B` / `13,044 B`
+  - `dist/raw/cart_marble_arena.wasm`: `46,411 B` / `19,152 B` / `18,888 B` / `16,541 B`
+  - `dist/cart_marble_arena.wasm`: `41,747 B` / `18,352 B` / `18,069 B` / `15,790 B`
+  - `dist/cart_patchbay_fused.wasm`: `56,065 B` / `23,242 B` / `22,984 B` / `19,024 B` (`56,433 B` sum → `-368 B / -0.65%`, `7` ICF funcs, 2 mem)
+- **Combined 7 runtime payloads:** `230,590 B` raw · `101,260 B` gz9 · `99,115 B` `gzip -9 -n` · `85,344 B` `brotli(11)`.
+- **Embedded `cart_shader_forge.wasm` payloads:** WGSL `4,811 B`, GLSL ES 3.00 `4,057 B`, Compute WGSL `1,387 B`.
+- **Packed HTML outputs (`110/110` DOM IDs):**
+  - `docs/index.html`: **`588,772 B` raw** · **`188,229 B` gz9** · **`187,663 B` `gzip -9 -n`** · **`133,065 B` `brotli(11)`**.
+  - `dist/blood_gateway_v5.template.html` (gitignored): **`285,914 B` raw** · **`63,081 B` gz9** · **`51,957 B` `brotli(11)`**.
+  - `web/index.html`: **`30,250 B` raw** · **`6,305 B` gz9** · **`5,397 B` `brotli(11)`**.
+- **CAD `four_bar_lift` binary `.STL` export:** `2,484 B` (`48` unit-normal triangles).
+

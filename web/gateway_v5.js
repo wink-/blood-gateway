@@ -874,8 +874,11 @@ fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -
   let cz = wy * st + rz * ct + 3.45;
 
   let aspect = max(frame.meta0.z, 0.25);
+  let nearZ = 0.5;
+  let farZ = 14.0;
+  let clipZ = (cz - nearZ) * (farZ / (farZ - nearZ));
   var out: VsOut;
-  out.pos = vec4f((rx * 1.9) / (aspect * cz), (cy * 1.9 - 0.08) / cz, clamp(cz / 8.0, 0.0, 1.0), 1.0);
+  out.pos = vec4f((rx * 1.9) / aspect, cy * 1.9 - 0.08 * cz, clipZ, cz);
   let ny = sqrt(max(0.05, 1.0 - c.y * c.y - c.z * c.z));
   out.norm = normalize(vec3f(c.y * ca - c.z * sa, ny, c.y * sa + c.z * ca));
   out.height = c.x;
@@ -951,11 +954,14 @@ fn vs_main(in: VsIn, @builtin(instance_index) iid: u32) -> VsOut {
   let rel = wpos - ro;
   let cx = dot(rel, right);
   let cy = dot(rel, up);
-  let cz = max(dot(rel, fwd), 0.15);
+  let cz = dot(rel, fwd);
   let aspect = max(frame.meta0.z, 0.25);
+  let nearZ = 0.15;
+  let farZ = 20.0;
+  let clipZ = (cz - nearZ) * (farZ / (farZ - nearZ));
 
   var out: VsOut;
-  out.pos = vec4f((cx * 1.95) / (aspect * cz), (cy * 1.95) / cz, clamp((cz - 0.15) / 14.0, 0.0, 1.0), 1.0);
+  out.pos = vec4f((cx * 1.95) / aspect, cy * 1.95, clipZ, cz);
   out.norm = wnorm;
   out.mat = b.sizeMat.w;
   out.worldPos = wpos;
@@ -1077,6 +1083,7 @@ layout(location=1) in vec4 aPv;
 layout(location=2) in vec4 aSt;
 uniform float uAspect;
 uniform float uLight;
+uniform float uMode;
 out vec2 vLocal;
 out vec3 vColor;
 out float vEnergy;
@@ -1100,13 +1107,13 @@ void main() {
   float speed = length(vel);
   vec2 dir = speed > 0.01 ? vel / speed : vec2(1.0, 0.0);
   vec2 perp = vec2(-dir.y, dir.x);
-  float radius = 0.0085 * aSt.x * (0.85 + clamp(aSt.z * 0.4, 0.0, 0.6));
+  float radius = 0.0085 * aSt.y * (0.85 + clamp(aSt.w * 0.4, 0.0, 0.6));
   float stretch = 1.0 + clamp(speed * 1.65, 0.0, 3.6);
   vec2 world = aPv.xy + dir * (aCorner.x * radius * stretch) + perp * (aCorner.y * radius * 0.85);
   gl_Position = vec4(world.x / max(uAspect, 0.25), world.y, 0.0, 1.0);
   vLocal = aCorner;
-  vColor = palette(aSt.w, aSt.y, speed, aSt.z, uLight);
-  vEnergy = aSt.z;
+  vColor = palette(uMode, aSt.z, speed, aSt.w, uLight);
+  vEnergy = aSt.w;
 }`;
 
 const GLSL_PART_FS = `#version 300 es
@@ -1302,8 +1309,10 @@ void main() {
   float ct = cos(tilt); float st = sin(tilt);
   float cy = wy * ct - rz * st;
   float cz = wy * st + rz * ct + 3.45;
-  float ndcZ = (cz - 1.0) / 7.0 * 2.0 - 1.0;
-  gl_Position = vec4((rx * 1.9) / (max(uAspect, 0.25) * cz), (cy * 1.9 - 0.08) / cz, clamp(ndcZ, -1.0, 1.0), 1.0);
+  float nearZ = 0.5;
+  float farZ = 14.0;
+  float clipZ = ((farZ + nearZ) * cz - 2.0 * farZ * nearZ) / (farZ - nearZ);
+  gl_Position = vec4((rx * 1.9) / max(uAspect, 0.25), cy * 1.9 - 0.08 * cz, clipZ, cz);
   float ny = sqrt(max(0.05, 1.0 - aCell.y * aCell.y - aCell.z * aCell.z));
   vNorm = normalize(vec3(aCell.y * ca - aCell.z * sa, ny, aCell.y * sa + aCell.z * ca));
   vHeight = aCell.x;
@@ -1369,9 +1378,11 @@ void main() {
   vec3 rel = wpos - ro;
   float cx = dot(rel, right);
   float cy = dot(rel, up);
-  float cz = max(dot(rel, fwd), 0.15);
-  float ndcZ = (cz - 0.15) / 14.0 * 2.0 - 1.0;
-  gl_Position = vec4((cx * 1.95) / (max(uAspect, 0.25) * cz), (cy * 1.95) / cz, clamp(ndcZ, -1.0, 1.0), 1.0);
+  float cz = dot(rel, fwd);
+  float nearZ = 0.15;
+  float farZ = 20.0;
+  float clipZ = ((farZ + nearZ) * cz - 2.0 * farZ * nearZ) / (farZ - nearZ);
+  gl_Position = vec4((cx * 1.95) / max(uAspect, 0.25), cy * 1.95, clipZ, cz);
   vNorm = wnorm;
   vMat = aSizeMat.w;
   vWorldPos = wpos;
@@ -1740,6 +1751,77 @@ export function buildBinaryStlFromAux(auxF, vertCount, indexCount) {
     dv.setFloat32(off + 40, y2, true);
     dv.setFloat32(off + 44, z2, true);
     dv.setUint16(off + 48, 0, true);
+  }
+  return out;
+}
+
+export function buildBinaryStlFromCadBoxes(auxF, boxCount) {
+  const safeBoxes = Math.max(0, Math.min(Math.floor(boxCount || 0), 16, Math.floor((auxF?.length || 0) / 12)));
+  const triCount = safeBoxes * 12;
+  const out = new ArrayBuffer(84 + 50 * triCount);
+  const bytes = new Uint8Array(out);
+  const header = 'Blood Gateway v5 CAD STL export';
+  for (let i = 0; i < header.length && i < 80; i++) {
+    bytes[i] = header.charCodeAt(i);
+  }
+  const dv = new DataView(out);
+  dv.setUint32(80, triCount, true);
+  if (triCount === 0) return out;
+
+  const rot3 = (vx, vy, vz, rx, ry, rz) => {
+    const cz = Math.cos(rz), sz = Math.sin(rz);
+    const p1x = vx * cz - vy * sz;
+    const p1y = vx * sz + vy * cz;
+    const p1z = vz;
+    const cx = Math.cos(rx), sx = Math.sin(rx);
+    const p2x = p1x;
+    const p2y = p1y * cx - p1z * sx;
+    const p2z = p1y * sx + p1z * cx;
+    const cy = Math.cos(ry), sy = Math.sin(ry);
+    return [p2x * cy + p2z * sy, p2y, -p2x * sy + p2z * cy];
+  };
+
+  let triIdx = 0;
+  for (let b = 0; b < safeBoxes; b++) {
+    const bo = b * 12;
+    const px = auxF[bo], py = auxF[bo + 1], pz = auxF[bo + 2], rz = auxF[bo + 3];
+    const sx = auxF[bo + 4], sy = auxF[bo + 5], sz = auxF[bo + 6];
+    const rx = auxF[bo + 8], ry = auxF[bo + 9];
+
+    for (let t = 0; t < 12; t++) {
+      const vb = t * 18; // 3 vertices * 6 floats (pos.xyz, norm.xyz)
+      const [x0, y0, z0] = rot3(UNIT_CUBE_VERTS[vb] * sx, UNIT_CUBE_VERTS[vb + 1] * sy, UNIT_CUBE_VERTS[vb + 2] * sz, rx, ry, rz);
+      const [x1, y1, z1] = rot3(UNIT_CUBE_VERTS[vb + 6] * sx, UNIT_CUBE_VERTS[vb + 7] * sy, UNIT_CUBE_VERTS[vb + 8] * sz, rx, ry, rz);
+      const [x2, y2, z2] = rot3(UNIT_CUBE_VERTS[vb + 12] * sx, UNIT_CUBE_VERTS[vb + 13] * sy, UNIT_CUBE_VERTS[vb + 14] * sz, rx, ry, rz);
+      const wx0 = x0 + px, wy0 = y0 + py, wz0 = z0 + pz;
+      const wx1 = x1 + px, wy1 = y1 + py, wz1 = z1 + pz;
+      const wx2 = x2 + px, wy2 = y2 + py, wz2 = z2 + pz;
+
+      const e1x = wx1 - wx0, e1y = wy1 - wy0, e1z = wz1 - wz0;
+      const e2x = wx2 - wx0, e2y = wy2 - wy0, e2z = wz2 - wz0;
+      let nx = e1y * e2z - e1z * e2y;
+      let ny = e1z * e2x - e1x * e2z;
+      let nz = e1x * e2y - e1y * e2x;
+      const nLen = Math.hypot(nx, ny, nz);
+      if (nLen > 1e-12) { nx /= nLen; ny /= nLen; nz /= nLen; }
+      else { nx = 0; ny = 0; nz = 0; }
+
+      const off = 84 + triIdx * 50;
+      dv.setFloat32(off + 0, nx, true);
+      dv.setFloat32(off + 4, ny, true);
+      dv.setFloat32(off + 8, nz, true);
+      dv.setFloat32(off + 12, wx0, true);
+      dv.setFloat32(off + 16, wy0, true);
+      dv.setFloat32(off + 20, wz0, true);
+      dv.setFloat32(off + 24, wx1, true);
+      dv.setFloat32(off + 28, wy1, true);
+      dv.setFloat32(off + 32, wz1, true);
+      dv.setFloat32(off + 36, wx2, true);
+      dv.setFloat32(off + 40, wy2, true);
+      dv.setFloat32(off + 44, wz2, true);
+      dv.setUint16(off + 48, 0, true);
+      triIdx++;
+    }
   }
   return out;
 }
@@ -2124,7 +2206,7 @@ async function createWebGPUExecutor(canvas, onLost) {
     layout: customBgl2,
     entries: [
       { binding: 0, resource: { buffer: buffers[BUF_UNIFORM_RING], offset: 0, size: UNIFORM_BYTES } },
-      { binding: 1, resource: { buffer: buffers[BUF_SCENE_AUX], offset: 0, size: 256 } },
+      { binding: 1, resource: { buffer: buffers[BUF_SCENE_AUX] } },
     ],
   });
   const customBgs3 = [
@@ -2132,7 +2214,7 @@ async function createWebGPUExecutor(canvas, onLost) {
       layout: customBgl3,
       entries: [
         { binding: 0, resource: { buffer: buffers[BUF_UNIFORM_RING], offset: 0, size: UNIFORM_BYTES } },
-        { binding: 1, resource: { buffer: buffers[BUF_SCENE_AUX], offset: 0, size: 256 } },
+        { binding: 1, resource: { buffer: buffers[BUF_SCENE_AUX] } },
         { binding: 2, resource: { buffer: buffers[BUF_CUSTOM_STORAGE_B] } },
       ],
     }),
@@ -2140,7 +2222,7 @@ async function createWebGPUExecutor(canvas, onLost) {
       layout: customBgl3,
       entries: [
         { binding: 0, resource: { buffer: buffers[BUF_UNIFORM_RING], offset: 0, size: UNIFORM_BYTES } },
-        { binding: 1, resource: { buffer: buffers[BUF_SCENE_AUX], offset: 0, size: 256 } },
+        { binding: 1, resource: { buffer: buffers[BUF_SCENE_AUX] } },
         { binding: 2, resource: { buffer: buffers[BUF_CUSTOM_STORAGE_A] } },
       ],
     }),
@@ -2177,6 +2259,12 @@ async function createWebGPUExecutor(canvas, onLost) {
     selectCustomShader(cartId) {
       activeCustomKey = activeCustomByCart.get(cartId) || null;
       activeComputeKey = activeComputeByCart.get(cartId) || null;
+    },
+    clearCustomStorage() {
+      if (dead) return;
+      device.queue.writeBuffer(buffers[BUF_CUSTOM_STORAGE_A], 0, zeroCustomStorage);
+      device.queue.writeBuffer(buffers[BUF_CUSTOM_STORAGE_B], 0, zeroCustomStorage);
+      lastCustomComputeDst = 0;
     },
     async compileCustomShader(cartId, wgslSrc, _glslSrc, opts = {}) {
       const t0 = performance.now();
@@ -2496,6 +2584,7 @@ function createWebGL2Executor(canvas) {
   gl.vertexAttribDivisor(2, 1);
   const uPartAspect = gl.getUniformLocation(partProg, 'uAspect');
   const uPartLight = gl.getUniformLocation(partProg, 'uLight');
+  const uPartMode = gl.getUniformLocation(partProg, 'uMode');
 
   // SDF Raymarcher program + empty VAO
   const sdfProg = link(GLSL_SDF_VS, GLSL_SDF_FS, 'SDF');
@@ -2595,6 +2684,7 @@ function createWebGL2Executor(canvas) {
     selectCustomShader(cartId) {
       activeCustomKey = activeCustomByCart.get(cartId) || null;
     },
+    clearCustomStorage() {},
     async compileCustomShader(cartId, _wgslSrc, glslSrc, opts = {}) {
       const t0 = performance.now();
       const force = Boolean(opts && opts.force);
@@ -2741,6 +2831,7 @@ function createWebGL2Executor(canvas) {
             gl.useProgram(partProg);
             gl.uniform1f(uPartAspect, aspect);
             gl.uniform1f(uPartLight, (!overlay && light) ? 1.0 : 0.0);
+            gl.uniform1f(uPartMode, uni ? uni[6] : 0.0);
             gl.bindVertexArray(partVao);
             gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, iCount);
           }
@@ -2806,6 +2897,7 @@ function createCanvas2DExecutor(canvas) {
     name: 'Canvas 2D (fallback)',
     gpuCompute: false,
     selectCustomShader() {},
+    clearCustomStorage() {},
     async compileCustomShader(_cartId, wgslSrc, glslSrc) {
       const t0 = performance.now();
       if (!String(wgslSrc || '').trim() && !String(glslSrc || '').trim()) {
@@ -3025,7 +3117,7 @@ function createCanvas2DExecutor(canvas) {
               const p = j * INST_STRIDE;
               const x = (aux[p] / aspect * 0.5 + 0.5) * w;
               const y = (0.5 - aux[p + 1] * 0.5) * h;
-              const e = Math.min(1, aux[p + 6]), r = Math.max(1.2, aux[p + 4] * 2.0);
+              const e = Math.min(1, aux[p + 7]), r = Math.max(1.2, aux[p + 5] * 2.0);
               ctx.fillStyle = (light && !overlay) ? `rgba(185,28,38,${0.4 + e * 0.4})` : `rgba(255,${Math.round(90 + e * 120)},70,${0.45 + e * 0.4})`;
               ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
             }
@@ -3372,6 +3464,7 @@ export async function startGatewayV5(options = {}) {
     cadJson: document.getElementById('gw-cad-json'),
     cadApply: document.getElementById('gw-cad-apply'),
     cadRevert: document.getElementById('gw-cad-revert'),
+    cadExportStl: document.getElementById('gw-cad-export-stl'),
     cadJsonStatus: document.getElementById('gw-cad-json-status'),
     // Patchbay
     patchbayToggle: document.getElementById('gw-patchbay-toggle'),
@@ -3416,6 +3509,7 @@ export async function startGatewayV5(options = {}) {
     roomCode: document.getElementById('gw-room-code'),
     roomConnect: document.getElementById('gw-room-connect'),
     roomShare: document.getElementById('gw-room-share'),
+    roomSpectate: document.getElementById('gw-room-spectate'),
     roomStatus: document.getElementById('gw-room-status'),
     rtcOffer: document.getElementById('gw-rtc-offer'),
     rtcAnswer: document.getElementById('gw-rtc-answer'),
@@ -3494,7 +3588,14 @@ export async function startGatewayV5(options = {}) {
     bcastChannel: null,
     bcastOn: false,
     lastRemoteRxMs: 0,
+    lastRemoteSeq: -1,
     remotePeerInit: false,
+    spectateRemote: false,
+    roomApplyingRemote: false,
+    roomPingTimer: 0,
+    roomReconnectTimer: 0,
+    roomReconnectAttempts: 0,
+    roomManualClose: false,
     rtcPc: null,
     rtcDc: null,
     rtcRole: null,
@@ -3535,6 +3636,7 @@ export async function startGatewayV5(options = {}) {
     patchbayActive: false,
     patchbayMode: 'Off',
     appliedCadJson: '',
+    lastCadBoxCount: 0,
     lastSemanticMs: 0,
     lastTimelineMask: '',
     lastActiveSample: -1,
@@ -3982,8 +4084,50 @@ export async function startGatewayV5(options = {}) {
     }
   };
 
+  const stepActiveFromPacket = (pktBytes, sourceLabel) => {
+    if (!active) return;
+    let d;
+    try {
+      d = decodeInputPacket32(pktBytes);
+    } catch (_) {
+      return;
+    }
+    const { cart, ctrlPtr, ctrlElems, cmdPtr, cmdElems, statePtr, stateElems, auxPtr, auxElems, uniPtr, uniElems } = active;
+    const ex = cart.ex;
+    const hasKeys = (cart.desc.caps & CAP_KEYBOARD_INPUT) !== 0;
+    const effectivePdown = hasKeys ? ((d.pdown ? 1 : 0) | (d.keys ?? 0)) : (d.pdown ? 1 : 0);
+    const unitVal = Math.min(d.unit, cart.desc.maxCpuUnits);
+    if (d.action) {
+      ex.cart_action(
+        ctrlPtr, ctrlElems, statePtr, stateElems,
+        unitVal, d.action.px, d.action.py, d.action.str, d.action.rad, 0,
+      );
+    }
+    const cc = ex.cart_plan_frame(
+      ctrlPtr, ctrlElems, cmdPtr, cmdElems, statePtr, stateElems, auxPtr, auxElems, uniPtr, uniElems,
+      unitVal, d.dt, ls.aspect, d.px, d.py, effectivePdown, d.mode, d.p0, d.p1, d.light, 0,
+    ) >>> 0;
+    if (cc === 0) return;
+
+    const memBuf = ex.memory.buffer;
+    const cmdView = new Uint32Array(memBuf, cmdPtr, cmdElems);
+    const uniF = new Float32Array(memBuf, uniPtr, UNIFORM_LEN);
+    const uniU = new Uint32Array(memBuf, uniPtr, UNIFORM_LEN);
+    const hashStr = `0x${uniU[12].toString(16).padStart(8, '0')}${uniU[11].toString(16).padStart(8, '0')}`;
+    state.lastHash = hashStr;
+    const tape = decodeCommands(cmdView).join(' → ');
+
+    executor.execute(cmdView, memBuf, { uniPtr, auxPtr }, (ep, dg, ser) => {
+      if (active && active.cart === cart) ex.cart_retire_fence(ctrlPtr, ctrlElems, ep, dg, ser);
+    }, { overlay: false });
+
+    const curMem = ex.memory.buffer;
+    updateHudForFrame(active, new Uint32Array(curMem, cmdPtr, cmdElems), new Float32Array(curMem, uniPtr, UNIFORM_LEN), hashStr, tape, curMem);
+    if (ui.lsStatus) ui.lsStatus.textContent = `SPECTATE (${sourceLabel}) @seq ${d.seq}`;
+  };
+
   const handleRemoteLockstepPacket = (buf, sourceLabel) => {
-    if (!ls.active || !ls.peerB) return;
+    if (!ls.active || !active) return;
     let d;
     try {
       d = decodeInputPacket32(buf);
@@ -3991,16 +4135,31 @@ export async function startGatewayV5(options = {}) {
       return;
     }
     const now = performance.now();
-    if (now - ls.lastRemoteRxMs > 2000 || d.seq === 0) {
-      // Fresh remote stream: reset Peer B once so it locks cleanly onto remote seq 0.
-      resetSlot(ls.peerB, Math.min(d.unit, ls.peerB.cart.desc.maxCpuUnits), { zeroCtrl: true, gpuFlag: 0 });
-      if (state.appliedCadJson && ls.peerB.cart.desc.kind === CART_KIND_CAD_RIG) {
-        try { loadCadJsonIntoSlot(ls.peerB, state.appliedCadJson); } catch (_) {}
+    const isFreshStream = !ls.remotePeerInit || (d.seq === 0 && ls.lastRemoteSeq !== -1 && ls.lastRemoteSeq !== 65535);
+    if (isFreshStream) {
+      if (ls.peerB) {
+        resetSlot(ls.peerB, Math.min(d.unit, ls.peerB.cart.desc.maxCpuUnits), { zeroCtrl: true, gpuFlag: 0 });
+        if (state.appliedCadJson && ls.peerB.cart.desc.kind === CART_KIND_CAD_RIG) {
+          try { loadCadJsonIntoSlot(ls.peerB, state.appliedCadJson); } catch (_) {}
+        }
       }
+      if (ls.spectateRemote && active) {
+        resetSlot(active, Math.min(d.unit, active.cart.desc.maxCpuUnits), { zeroCtrl: true, gpuFlag: 0 });
+        if (state.appliedCadJson && active.cart.desc.kind === CART_KIND_CAD_RIG) {
+          try { loadCadJsonIntoSlot(active, state.appliedCadJson); } catch (_) {}
+        }
+      }
+      executor?.clearCustomStorage?.();
       ls.remotePeerInit = true;
     }
+    ls.lastRemoteSeq = d.seq;
     ls.lastRemoteRxMs = now;
-    stepPeerBPacket(buf, { remoteSource: sourceLabel });
+    if (ls.spectateRemote) {
+      stepActiveFromPacket(buf, sourceLabel);
+    }
+    if (ls.peerB) {
+      stepPeerBPacket(buf, { remoteSource: sourceLabel });
+    }
   };
 
   const sendLockstepPacket = (pktBytes) => {
@@ -4030,11 +4189,94 @@ export async function startGatewayV5(options = {}) {
     if (ui.roomStatus) ui.roomStatus.textContent = msg;
   };
 
-  const disconnectRoom = (statusMsg = 'Offline') => {
+  const sendRoomControl = (type, extra = {}) => {
+    if (!ls.roomWs || ls.roomWs.readyState !== 1) return false;
+    try {
+      ls.roomWs.send(JSON.stringify({
+        type,
+        cart: active?.cart.id,
+        mode: state.mode,
+        seed: state.seed,
+        seq: ls.seq,
+        hash: state.lastHash,
+        ...extra,
+      }));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  };
+
+  const syncFromRemoteMeta = async (msg) => {
+    if (!msg || typeof msg !== 'object' || ls.roomApplyingRemote) return;
+    ls.roomApplyingRemote = true;
+    try {
+      let changed = false;
+      if (typeof msg.seed === 'number' && Number.isFinite(msg.seed) && msg.seed > 0) {
+        const nextSeed = msg.seed >>> 0;
+        if (nextSeed !== state.seed) {
+          state.seed = nextSeed;
+          changed = true;
+        }
+      }
+      if (typeof msg.cart === 'string' && active && msg.cart !== active.cart.id && builtinCarts.some((c) => c.id === msg.cart)) {
+        await hotSwapTo(msg.cart, { fromRoom: true });
+        changed = true;
+      }
+      if (Number.isInteger(msg.mode) && msg.mode >= 0 && msg.mode <= 2 && msg.mode !== state.mode) {
+        setMode(msg.mode);
+        changed = true;
+      }
+      if (changed) {
+        ls.remotePeerInit = false;
+        ls.lastRemoteSeq = -1;
+        updateRoomStatus(`Synced · ${msg.cart || active?.cart.id || 'cart'} M${state.mode}`);
+      }
+    } finally {
+      ls.roomApplyingRemote = false;
+    }
+  };
+
+  const setSpectateRemote = (enable) => {
+    const want = Boolean(enable);
+    ls.spectateRemote = want;
+    setToggleStyle(ui.roomSpectate, want);
+    if (ui.roomSpectate) {
+      ui.roomSpectate.textContent = want ? 'Spectate: Main Canvas' : 'Spectate: Off';
+    }
+    if (want) {
+      ls.remotePeerInit = false;
+      ls.lastRemoteSeq = -1;
+      if (!ls.active) setLockstepActive(true).catch(() => {});
+      announce('Spectating remote peer on main canvas');
+    } else {
+      announce('Returned main canvas to local control');
+    }
+  };
+
+  const clearRoomTimers = () => {
+    if (ls.roomPingTimer) {
+      clearInterval(ls.roomPingTimer);
+      ls.roomPingTimer = 0;
+    }
+    if (ls.roomReconnectTimer) {
+      clearTimeout(ls.roomReconnectTimer);
+      ls.roomReconnectTimer = 0;
+    }
+  };
+
+  const disconnectRoom = (statusMsg = 'Offline', opts = {}) => {
+    clearRoomTimers();
+    if (!opts.keepReconnect) {
+      ls.roomManualClose = true;
+      ls.roomReconnectAttempts = 0;
+    }
     const ws = ls.roomWs;
     ls.roomWs = null;
     ls.roomConnected = false;
     ls.roomPeers = 0;
+    ls.lastRemoteSeq = -1;
+    ls.remotePeerInit = false;
     if (ws) {
       try { ws.onclose = null; ws.onerror = null; ws.onmessage = null; ws.onopen = null; ws.close(); } catch (_) {}
     }
@@ -4045,7 +4287,7 @@ export async function startGatewayV5(options = {}) {
     updateRoomStatus(statusMsg);
   };
 
-  const connectRoom = async (rawCode) => {
+  const connectRoom = async (rawCode, opts = {}) => {
     if (typeof WebSocket !== 'function') {
       updateRoomStatus('WebSocket unavailable');
       return false;
@@ -4063,7 +4305,8 @@ export async function startGatewayV5(options = {}) {
       return false;
     }
 
-    disconnectRoom('Connecting…');
+    disconnectRoom('Connecting…', { keepReconnect: Boolean(opts.isReconnect) });
+    ls.roomManualClose = false;
     ls.roomCode = code;
     ls.roomUrl = rawBase;
     if (!ls.active) {
@@ -4088,13 +4331,15 @@ export async function startGatewayV5(options = {}) {
     ws.onopen = () => {
       if (ls.roomWs !== ws) return;
       ls.roomConnected = true;
+      ls.roomReconnectAttempts = 0;
       ls.roomPeers = Math.max(1, ls.roomPeers);
       updateRoomStatus(`Live · ${ls.roomPeers} peer${ls.roomPeers === 1 ? '' : 's'}`);
-      try {
-        if (active) {
-          ws.send(JSON.stringify({ type: 'hello', cart: active.cart.id, mode: state.mode, seed: state.seed }));
+      clearRoomTimers();
+      ls.roomPingTimer = setInterval(() => {
+        if (ls.roomWs === ws && ws.readyState === 1) {
+          try { ws.send(JSON.stringify({ type: 'ping' })); } catch (_) {}
         }
-      } catch (_) {}
+      }, 20000);
       announce(`Joined lockstep room ${code}`);
     };
     ws.onmessage = (ev) => {
@@ -4109,11 +4354,32 @@ export async function startGatewayV5(options = {}) {
       if (typeof ev.data === 'string') {
         try {
           const msg = JSON.parse(ev.data);
-          if (msg.type === 'welcome' || msg.type === 'peer_joined' || msg.type === 'peer_left') {
+          if (msg.type === 'pong') return;
+          if (msg.type === 'welcome') {
             if (typeof msg.peers === 'number' && Number.isFinite(msg.peers)) {
               ls.roomPeers = msg.peers;
             }
             updateRoomStatus(`Live · ${ls.roomPeers} peer${ls.roomPeers === 1 ? '' : 's'}`);
+            if (msg.peers > 1 && msg.cart) {
+              syncFromRemoteMeta(msg).finally(() => sendRoomControl('hello'));
+            } else {
+              sendRoomControl('hello');
+            }
+          } else if (msg.type === 'peer_joined') {
+            if (typeof msg.peers === 'number' && Number.isFinite(msg.peers)) {
+              ls.roomPeers = msg.peers;
+            }
+            updateRoomStatus(`Live · ${ls.roomPeers} peer${ls.roomPeers === 1 ? '' : 's'}`);
+            if (!ls.spectateRemote && active) {
+              sendRoomControl('state_sync');
+            }
+          } else if (msg.type === 'peer_left') {
+            if (typeof msg.peers === 'number' && Number.isFinite(msg.peers)) {
+              ls.roomPeers = msg.peers;
+            }
+            updateRoomStatus(`Live · ${ls.roomPeers} peer${ls.roomPeers === 1 ? '' : 's'}`);
+          } else if (msg.type === 'hello' || msg.type === 'state_sync') {
+            syncFromRemoteMeta(msg);
           } else if (msg.type === 'error') {
             updateRoomStatus(`Relay err: ${msg.reason || 'rejected'}`);
           }
@@ -4126,7 +4392,24 @@ export async function startGatewayV5(options = {}) {
     };
     ws.onclose = () => {
       if (ls.roomWs !== ws) return;
-      disconnectRoom('Disconnected');
+      clearRoomTimers();
+      ls.roomWs = null;
+      ls.roomConnected = false;
+      ls.roomPeers = 0;
+      if (!ls.roomManualClose && ls.roomCode && ls.roomReconnectAttempts < 3) {
+        const attempt = ls.roomReconnectAttempts;
+        ls.roomReconnectAttempts += 1;
+        const delayMs = 1000 * (2 ** attempt);
+        updateRoomStatus(`Reconnecting (${attempt + 1}/3)…`);
+        ls.roomReconnectTimer = setTimeout(() => {
+          ls.roomReconnectTimer = 0;
+          if (!ls.roomManualClose && ls.roomCode) {
+            connectRoom(ls.roomCode, { isReconnect: true }).catch(() => {});
+          }
+        }, delayMs);
+      } else {
+        disconnectRoom('Disconnected');
+      }
     };
     return true;
   };
@@ -4162,6 +4445,7 @@ export async function startGatewayV5(options = {}) {
     ls.hashHistoryA.clear();
     ls.drifts = 0;
     ls.remotePeerInit = false;
+    ls.lastRemoteSeq = -1;
     ls.lastRemoteRxMs = 0;
     ls.aspect = state.aspect;
     if (!ls.active || !active) return;
@@ -4248,6 +4532,9 @@ export async function startGatewayV5(options = {}) {
       ls.bcastOn = false;
       setToggleStyle(ui.lsBcast, false);
       if (ui.lsBcast) ui.lsBcast.textContent = 'BroadcastChannel: Off';
+      ls.spectateRemote = false;
+      setToggleStyle(ui.roomSpectate, false);
+      if (ui.roomSpectate) ui.roomSpectate.textContent = 'Spectate: Off';
       disconnectRoom('Offline');
       if (ui.lsStatus) ui.lsStatus.textContent = 'Off';
       if (ui.lsHashes) ui.lsHashes.textContent = 'A: — · B: —';
@@ -4429,6 +4716,7 @@ export async function startGatewayV5(options = {}) {
 
   const resetSim = (opts = {}) => {
     const gpuFlag = getActiveGpuFlag();
+    executor?.clearCustomStorage?.();
     resetSlot(active, state.unit, { zeroCtrl: ls.active, gpuFlag });
     if (ls.active && ls.peerB) {
       resetSlot(ls.peerB, state.unit, { zeroCtrl: true, gpuFlag: 0 });
@@ -4492,11 +4780,17 @@ export async function startGatewayV5(options = {}) {
       ['cad_conflicts', ui.cadConflicts],
       ['patch_status', ui.patchStatus],
       ['patch_pen', ui.patchPen],
+      ['arena_score', ui.arenaScore],
+      ['arena_orbs', ui.arenaOrbs],
+      ['arena_combo', ui.arenaCombo],
+      ['arena_mesh', ui.arenaMesh],
+      ['room_status', ui.roomStatus],
+      ['ls_status', ui.lsStatus],
     ]) {
       if (el) domReadouts[k] = el.textContent?.trim() || '—';
     }
     return {
-      schema_version: 3,
+      schema_version: 5,
       state_hash: state.lastHash,
       renderer: executor?.name || 'unknown',
       cartridge: {
@@ -4517,6 +4811,13 @@ export async function startGatewayV5(options = {}) {
         penetration_mm: Number(state.patchTelemetry.penetrationMm.toFixed(2)),
         live_clr_mm: Number(state.patchTelemetry.liveClrMm.toFixed(2)),
         constraint_err_mm: Number(state.patchTelemetry.constraintErrMm.toFixed(2)),
+      },
+      multiplayer: {
+        lockstep_active: ls.active,
+        room_connected: ls.roomConnected,
+        room_code: ls.roomCode || null,
+        room_peers: ls.roomPeers,
+        spectate_remote: ls.spectateRemote,
       },
       viewport_css_px: { width: Math.round(r.width), height: Math.round(r.height) },
       active_focus_id: document.activeElement?.id || null,
@@ -4613,6 +4914,8 @@ export async function startGatewayV5(options = {}) {
     state.tape = [];
     state.recordedHashes = [];
     state.appliedCadJson = '';
+    state.lastCadBoxCount = 0;
+    executor?.clearCustomStorage?.();
     if (ui.btnRecord) ui.btnRecord.textContent = 'Record';
     if (ui.replayStatus) ui.replayStatus.textContent = 'Idle';
     clearSnapshots(true);
@@ -4636,6 +4939,9 @@ export async function startGatewayV5(options = {}) {
     }
     resizeCanvas();
     stepAndRender(0.016, true, { manualStep: true });
+    if (!opts.fromRoom && ls.roomConnected && !ls.spectateRemote) {
+      sendRoomControl('state_sync');
+    }
     announce(`Loaded cartridge ${cart.meta?.name || cart.id}`);
   };
 
@@ -4726,6 +5032,14 @@ export async function startGatewayV5(options = {}) {
     if (ui.ticks) ui.ticks.textContent = `${Math.round(uniF[8])}`;
     if (ui.hash) ui.hash.textContent = hashStr;
     if (cart.desc.kind === CART_KIND_CAD_RIG) {
+      const cmdCount = cmdView[2];
+      for (let i = 0; i < cmdCount; i++) {
+        const b = CMD_HDR_LEN + i * CMD_STRIDE;
+        if (cmdView[b] === CMD_DRAW_INSTANCED && cmdView[b + 1] === PIPE_RENDER_CAD_RIG) {
+          state.lastCadBoxCount = cmdView[b + 4];
+          break;
+        }
+      }
       const progInt = Math.round(uniF[19]);
       if (ui.cadProg) ui.cadProg.textContent = `${progInt} / ${CAD_PROGRESS_MAX}`;
       if (ui.cadAngle) ui.cadAngle.textContent = `${uniF[20].toFixed(2)}°`;
@@ -4778,6 +5092,7 @@ export async function startGatewayV5(options = {}) {
     state.paused = true;
     if (ui.btnPause) ui.btnPause.textContent = 'Resume';
     tt.cursor = k;
+    executor?.clearCustomStorage?.();
 
     // Restore pre-frame linear memory copy (re-fetching memory.buffer every time)
     const preMem = ex.memory.buffer;
@@ -4848,6 +5163,7 @@ export async function startGatewayV5(options = {}) {
 
   const stepAndRender = (dt, forceStep = false, opts = {}) => {
     if (!active || (state.paused && !forceStep)) return;
+    if (!forceStep && ls.active && ls.spectateRemote && (performance.now() - ls.lastRemoteRxMs <= 5000)) return;
     const { cart, ctrlPtr, ctrlElems, cmdPtr, cmdElems, statePtr, stateElems, auxPtr, auxElems, uniPtr, uniElems } = active;
     const ex = cart.ex;
     const gpuCompute = getActiveGpuFlag();
@@ -5046,7 +5362,7 @@ export async function startGatewayV5(options = {}) {
       ls.bytesSent += pktBytes.byteLength;
       ls.bwWindow.push({ t: nowMs, b: pktBytes.byteLength });
       updateLockstepBw(nowMs);
-      sendLockstepPacket(pktBytes);
+      if (!ls.spectateRemote) sendLockstepPacket(pktBytes);
 
       const remoteActive = (nowMs - ls.lastRemoteRxMs) <= 2000;
       if (!remoteActive && ls.peerB) {
@@ -5068,10 +5384,10 @@ export async function startGatewayV5(options = {}) {
     updateHudForFrame(active, curCmd, curUniF, hashStr, tape, curMem);
   };
 
-  const hotSwapTo = async (id) => {
+  const hotSwapTo = async (id, opts = {}) => {
     try {
       const cart = await loadBuiltin(id);
-      await mountCartridge(cart, active !== null);
+      await mountCartridge(cart, active !== null, opts);
     } catch (err) {
       showError(err?.message || String(err));
     }
@@ -5101,7 +5417,7 @@ export async function startGatewayV5(options = {}) {
   canvas.addEventListener('pointerdown', (ev) => {
     pointerToWorld(ev);
     state.pdown = 1;
-    if (active) {
+    if (active && ((active.cart.desc.caps & CAP_KEYBOARD_INPUT) === 0)) {
       state.pendingAction = { px: state.px, py: state.py, str: 2.3, rad: 0.85 };
       if (state.paused) stepAndRender(0.016, true, { manualStep: true });
     }
@@ -5167,6 +5483,9 @@ export async function startGatewayV5(options = {}) {
   for (const btn of ui.modeButtons) {
     btn.addEventListener('click', () => {
       setMode(Number(btn.dataset.mode));
+      if (ls.roomConnected && !ls.spectateRemote) {
+        sendRoomControl('state_sync');
+      }
       if (state.paused) stepAndRender(0.016, true, { manualStep: true });
     });
   }
@@ -5199,6 +5518,9 @@ export async function startGatewayV5(options = {}) {
     const gpuCompute = getActiveGpuFlag();
     new Uint32Array(ex.memory.buffer, ctrlPtr, ctrlElems).fill(0);
     ex.cart_init(ctrlPtr, ctrlElems, statePtr, stateElems, auxPtr, auxElems, uniPtr, uniElems, unitVal, state.seed, gpuCompute);
+    if (state.appliedCadJson && cart.desc.kind === CART_KIND_CAD_RIG) {
+      try { loadCadJsonIntoSlot(active, state.appliedCadJson); } catch (_) {}
+    }
     const epoch = new Uint32Array(ex.memory.buffer, ctrlPtr, ctrlElems)[1];
     const hashes = [];
     for (let i = 0; i < tapeEvents.length; i++) {
@@ -5374,6 +5696,35 @@ export async function startGatewayV5(options = {}) {
     }
   });
 
+  // Binary .STL export from active CAD Motion Lab rig boxes
+  ui.cadExportStl?.addEventListener('click', () => {
+    if (!active || active.cart.desc.kind !== CART_KIND_CAD_RIG) {
+      showError('Switch to CAD Motion Lab to export a CAD assembly STL');
+      return;
+    }
+    try {
+      const auxF = new Float32Array(active.cart.ex.memory.buffer, active.auxPtr, active.auxElems);
+      const boxCount = state.lastCadBoxCount;
+      if (boxCount <= 0) {
+        showError('CAD rig has no boxes to export');
+        return;
+      }
+      const stlBuf = buildBinaryStlFromCadBoxes(auxF, boxCount);
+      const blob = new Blob([stlBuf], { type: 'model/stl' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `blood_gateway_v5_cad_${state.appliedCadJson ? 'custom' : `mode${state.mode}`}.stl`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      announce(`Exported ${boxCount} CAD boxes (${boxCount * 12} triangles, ${stlBuf.byteLength} bytes) to STL`);
+    } catch (err) {
+      showError(`CAD STL export failed: ${err?.message || err}`);
+    }
+  });
+
   // Live Shader Editor drawer & controls (WGSL + GLSL + Compute WGSL)
   const getEditableComputeWgsl = () => {
     const orig = active?.cart?.originalShaders;
@@ -5474,6 +5825,9 @@ export async function startGatewayV5(options = {}) {
     }
   });
   ui.roomShare?.addEventListener('click', copyRoomLink);
+  ui.roomSpectate?.addEventListener('click', () => {
+    setSpectateRemote(!ls.spectateRemote);
+  });
   ui.rtcOffer?.addEventListener('click', rtcCreateOffer);
   ui.rtcAnswer?.addEventListener('click', rtcAcceptOfferAndAnswer);
   ui.rtcApply?.addEventListener('click', rtcApplyAnswer);
@@ -5694,12 +6048,14 @@ export async function startGatewayV5(options = {}) {
     hotSwapTo,
     setPatchbayActive,
     setLockstepActive,
+    setSpectateRemote,
     connectRoom,
     disconnectRoom,
     scrubToSnapshot,
     forkBranchHere,
     buildSemanticTree,
     buildBinaryStlFromAux,
+    buildBinaryStlFromCadBoxes,
     compileCadWorkshopJsonToF32,
     encodeInputPacket32,
     decodeInputPacket32,

@@ -1,10 +1,10 @@
 {
   "schema": "wasmshake/attest/v1",
   "wasmshake_version": "0.9.0",
-  "input_sha256": "75589ebf6fc0993203ecb42210b645b0fd078daa3d7360588f80025155d4447b",
-  "output_sha256": "5e0bed45f1b5c9cd1dc4f66468565605edc4ffed7e66618acd05f5d61e95899e",
-  "input_bytes": 42599,
-  "output_bytes": 38523,
+  "input_sha256": "ce012fa96142afd5f459413d1aaa6a22c90a15843c8247426d7f24f10707277c",
+  "output_sha256": "0660ec5b280ebc597045dfd6c754c4d7af9d0618744f55717b21fee88ff02f70",
+  "input_bytes": 43265,
+  "output_bytes": 39181,
   "profile_sha256": "",
   "leadin_receipt_sha256": "",
   "flags": {
@@ -41,8 +41,8 @@
     "pruned_imports": 0,
     "orig_globals": 1,
     "kept_globals": 1,
-    "orig_data_bytes": 10300,
-    "kept_data_bytes": 10300,
+    "orig_data_bytes": 10888,
+    "kept_data_bytes": 10888,
     "pruned_data_bytes": 0
   }
 }
