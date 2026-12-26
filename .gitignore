@@ -1,0 +1,19 @@
+# Blood compiler workspace cache
+.blood/
+
+# Unshaken intermediate wasm32 builds (rebuilt via scripts/build_all.sh)
+dist/raw/
+
+# JS dependencies & temp/editor artifacts
+node_modules/
+*.log
+.DS_Store
+scratch/
+*.tmp
+
+# Intentionally committed for zero-compiler CI verification & GitHub Pages:
+#   dist/cart_*.wasm
+#   dist/cart_*.d.ts
+#   dist/bridges/
+#   dist/attest/
+#   docs/index.html

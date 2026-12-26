@@ -1,0 +1,395 @@
+// Shared Gateway v3 ABI, Blood Voyage refinement types, FrameRing lifecycle,
+// exact generational Fence tracker, and zero-alloc binary command helpers.
+namespace gw_abi
+
+// Refinement types enforcing Gateway v3 invariants at compile/boundary sites.
+pub type RingSlot = u32 where self < 3u32
+pub type CartMode = u32 where self <= 2u32
+pub type CmdOp = u32 where self >= 1u32 && self <= 9u32
+pub type CartKind = u32 where self >= 1u32 && self <= 5u32
+pub type NonZeroU32 = u32 where self > 0u32
+
+pub const ABI_MAGIC: u32 = 0x4757_5633u32
+pub const ABI_VERSION: u32 = 3u32
+pub const DESC_LEN: u64 = 16
+
+pub const CTRL_LEN: u64 = 64
+pub const CTRL_MAGIC: u32 = 0x4757_3200u32
+pub const RING_SLOTS: u32 = 3u32
+pub const RING_SLOT_ALIGN: u32 = 256u32
+
+pub const CMD_BUF_LEN: u64 = 256
+pub const CMD_HDR_LEN: u64 = 8
+pub const CMD_STRIDE: u64 = 8
+pub const CMD_MAX_CMDS: u32 = 31u32
+pub const CMD_MAGIC: u32 = 0x4757_4332u32
+pub const CMD_VERSION: u32 = 2u32
+
+pub const UNIFORM_LEN: u64 = 24
+pub const UNIFORM_BYTES: u32 = 96u32
+
+pub const FNV_OFFSET: u64 = 0xcbf29ce484222325u64
+pub const FNV_PRIME: u64 = 0x100000001b3u64
+
+// Cartridge kinds & capability bits.
+pub const CART_KIND_PARTICLES: u32 = 1u32
+pub const CART_KIND_SDF: u32 = 2u32
+pub const CART_KIND_WAVE_MESH: u32 = 3u32
+pub const CART_KIND_CAD_RIG: u32 = 4u32
+pub const CART_KIND_CUSTOM_SHADER: u32 = 5u32
+
+pub const CAP_GPU_COMPUTE: u32 = 1u32
+pub const CAP_CPU_FALLBACK: u32 = 2u32
+pub const CAP_INTERACTIVE_DRAG: u32 = 4u32
+pub const CAP_CUSTOM_SHADER: u32 = 8u32
+pub const CAP_SEMANTIC_TREE: u32 = 16u32
+pub const CAP_PATCH_PRODUCER: u32 = 32u32
+pub const CAP_PATCH_CONSUMER: u32 = 64u32
+pub const CAP_DYNAMIC_ASSEMBLY: u32 = 128u32
+
+// Control-block word offsets inside `ctrl: [u32]`.
+pub const CTRL_MAGIC_IDX: u64 = 0
+pub const CTRL_EPOCH: u64 = 1
+pub const CTRL_DEVICE_GEN: u64 = 2
+pub const CTRL_NEXT_SERIAL: u64 = 3
+pub const CTRL_ACTIVE_SLOT: u64 = 4
+pub const CTRL_IN_FLIGHT: u64 = 5
+pub const CTRL_RETIRED_TOTAL: u64 = 6
+pub const CTRL_BACKPRESSURE: u64 = 7
+pub const CTRL_PING_PONG: u64 = 8
+pub const CTRL_GPU_DIRTY: u64 = 9
+pub const CTRL_SEEDED_COUNT: u64 = 10
+pub const CTRL_RES_GEN: u64 = 11
+pub const CTRL_RECLAIMED_RES: u64 = 12
+pub const CTRL_IMP_PENDING: u64 = 13
+pub const CTRL_IMP_PX: u64 = 14
+pub const CTRL_IMP_PY: u64 = 15
+pub const CTRL_IMP_STR: u64 = 16
+pub const CTRL_IMP_RAD: u64 = 17
+pub const CTRL_LAST_CMDS: u64 = 18
+pub const CTRL_LAST_UPLOAD: u64 = 19
+
+// 3 ring slots x 5 words starting at word 24.
+pub const CTRL_SLOT_BASE: u64 = 24
+pub const CTRL_SLOT_STRIDE: u64 = 5
+pub const SLOT_BUSY: u64 = 0
+pub const SLOT_EPOCH: u64 = 1
+pub const SLOT_DEV_GEN: u64 = 2
+pub const SLOT_SERIAL: u64 = 3
+pub const SLOT_RES_GEN: u64 = 4
+
+pub const CTRL_RETIRED_PENDING: u64 = 40
+pub const CTRL_RETIRED_RES_GEN: u64 = 41
+
+// Binary command opcodes (validated by `CmdOp = 1..=9`).
+pub const CMD_BEGIN_FRAME: u32 = 1u32
+pub const CMD_UPLOAD_BUFFER: u32 = 2u32
+pub const CMD_DISPATCH_COMPUTE: u32 = 3u32
+pub const CMD_BEGIN_RENDER_PASS: u32 = 4u32
+pub const CMD_DRAW_INSTANCED: u32 = 5u32
+pub const CMD_END_RENDER_PASS: u32 = 6u32
+pub const CMD_SUBMIT_FENCE: u32 = 7u32
+pub const CMD_RETIRE_RESOURCE: u32 = 8u32
+pub const CMD_DRAW_FULLSCREEN: u32 = 9u32
+
+// Logical GPU buffer IDs.
+pub const BUF_UNIFORM_RING: u32 = 1u32
+pub const BUF_SIM_A: u32 = 2u32
+pub const BUF_SIM_B: u32 = 3u32
+pub const BUF_INST_CPU: u32 = 4u32
+pub const BUF_SCENE_AUX: u32 = 5u32
+
+// WASM linear-memory upload source tags.
+pub const SRC_UNIFORMS: u32 = 1u32
+pub const SRC_AUX: u32 = 2u32
+
+// Compute and render pipeline IDs.
+pub const PIPE_GRID_CLEAR: u32 = 1u32
+pub const PIPE_GRID_BIN: u32 = 2u32
+pub const PIPE_SIM_STEP: u32 = 3u32
+pub const PIPE_RENDER_GPU_DARK: u32 = 10u32
+pub const PIPE_RENDER_GPU_LIGHT: u32 = 11u32
+pub const PIPE_RENDER_CPU: u32 = 20u32
+pub const PIPE_RENDER_SDF: u32 = 30u32
+pub const PIPE_RENDER_WAVE_MESH: u32 = 40u32
+pub const PIPE_RENDER_CAD_RIG: u32 = 50u32
+pub const PIPE_RENDER_CUSTOM_FS: u32 = 100u32
+
+/// Checked power-of-two alignment helper with entry contract.
+@inline
+pub fn align_up_checked(val: u32, align: NonZeroU32) -> u32
+    requires (align & (align - 1u32)) == 0u32
+{
+    let mask: u32 = align - 1u32
+    if val > 0xFFFF_FFFFu32 - mask { return 0u32 }
+    (val + mask) & (0xFFFF_FFFFu32 - mask)
+}
+
+/// Safe fallback wrapper matching Gateway v1 semantics.
+@inline
+pub fn align_up_u32(val: u32, align: u32) -> u32 {
+    if align > 0u32 && (align & (align - 1u32)) == 0u32 {
+        align_up_checked(val, align)
+    } else {
+        0u32
+    }
+}
+
+pub fn normalize_mode(mode: u32) -> CartMode {
+    let m: u32 = mode % 3u32
+    if m <= 2u32 { m } else { 0u32 }
+}
+
+@overflow(wrap)
+pub fn splitmix32(x: u32) -> u32 {
+    let z: u32 = x + 0x9e3779b9u32
+    let a: u32 = (z ^ (z >> 16u32)) * 0x85ebca6bu32
+    let b: u32 = (a ^ (a >> 13u32)) * 0xc2b2ae35u32
+    b ^ (b >> 16u32)
+}
+
+@overflow(wrap)
+pub fn fnv_mix(h: u64, v: u64) -> u64 {
+    (h ^ v) * FNV_PRIME
+}
+
+pub fn safe_f32(v: f32, fallback: f32) -> f32 {
+    if std.f32.is_finite(v) { v } else { fallback }
+}
+
+pub fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo {
+        lo
+    } else if v > hi {
+        hi
+    } else {
+        v
+    }
+}
+
+pub fn copy_meta_json(meta: str, mut out: [u8]) -> u32 {
+    let bytes: [u8] = meta
+    let len: u64 = bytes.len()
+    if out.len() < len { return 0u32 }
+    for i in 0..len {
+        out[i] = bytes[i]
+    }
+    len.to_u32()
+}
+
+pub fn write_desc(
+    mut out: [u32],
+    cart_id: u32,
+    kind: CartKind,
+    caps: u32,
+    max_gpu_units: u32,
+    max_cpu_units: u32,
+    default_gpu_units: u32,
+    default_cpu_units: u32,
+    state_floats_gpu: u32,
+    state_floats_cpu: u32,
+    aux_floats_gpu: u32,
+    aux_floats_cpu: u32,
+    uniform_floats: u32,
+    meta_bytes: u32,
+) -> u32 {
+    if out.len() < DESC_LEN { return 0u32 }
+    out[0] = ABI_MAGIC
+    out[1] = ABI_VERSION
+    out[2] = cart_id
+    out[3] = kind.to_u64().to_u32()
+    out[4] = caps
+    out[5] = max_gpu_units
+    out[6] = max_cpu_units
+    out[7] = default_gpu_units
+    out[8] = default_cpu_units
+    out[9] = state_floats_gpu
+    out[10] = state_floats_cpu
+    out[11] = aux_floats_gpu
+    out[12] = aux_floats_cpu
+    out[13] = uniform_floats
+    out[14] = meta_bytes
+    out[15] = CMD_MAGIC
+    DESC_LEN.to_u32()
+}
+
+priv fn clear_slots(mut ctrl: [u32]) {
+    for s in 0..RING_SLOTS.to_u64() {
+        let base: u64 = CTRL_SLOT_BASE + s * CTRL_SLOT_STRIDE
+        ctrl[base + SLOT_BUSY] = 0u32
+        ctrl[base + SLOT_EPOCH] = 0u32
+        ctrl[base + SLOT_DEV_GEN] = 0u32
+        ctrl[base + SLOT_SERIAL] = 0u32
+        ctrl[base + SLOT_RES_GEN] = 0u32
+    }
+}
+
+/// Initializes a fresh tracker epoch while keeping `epoch` and `res_gen` monotonic.
+@overflow(wrap)
+pub fn lifecycle_init(mut ctrl: [u32], count: u32, gpu_compute: u32) {
+    let prev_epoch: u32 = if ctrl[CTRL_MAGIC_IDX] == CTRL_MAGIC { ctrl[CTRL_EPOCH] } else { 0u32 }
+    let prev_res: u32 = if ctrl[CTRL_MAGIC_IDX] == CTRL_MAGIC { ctrl[CTRL_RES_GEN] } else { 0u32 }
+    let next_epoch: u32 = if prev_epoch == 0xFFFF_FFFFu32 { 1u32 } else { prev_epoch + 1u32 }
+    let next_res: u32 = if prev_res == 0xFFFF_FFFFu32 { 1u32 } else { prev_res + 1u32 }
+
+    for k in 0..CTRL_LEN {
+        ctrl[k] = 0u32
+    }
+    ctrl[CTRL_MAGIC_IDX] = CTRL_MAGIC
+    ctrl[CTRL_EPOCH] = next_epoch
+    ctrl[CTRL_DEVICE_GEN] = 1u32
+    ctrl[CTRL_NEXT_SERIAL] = 1u32
+    ctrl[CTRL_ACTIVE_SLOT] = 0u32
+    ctrl[CTRL_IN_FLIGHT] = 0u32
+    ctrl[CTRL_RETIRED_TOTAL] = 0u32
+    ctrl[CTRL_BACKPRESSURE] = 0u32
+    ctrl[CTRL_PING_PONG] = 0u32
+    ctrl[CTRL_GPU_DIRTY] = if gpu_compute != 0u32 { 1u32 } else { 0u32 }
+    ctrl[CTRL_SEEDED_COUNT] = count
+    ctrl[CTRL_RES_GEN] = next_res
+    ctrl[CTRL_RECLAIMED_RES] = 0u32
+    clear_slots(mut ctrl)
+}
+
+/// Attempts to acquire the active `RingSlot` (0, 1, or 2).
+/// Returns `.None` and increments backpressure if all 3 slots are still in flight.
+@overflow(wrap)
+pub fn lifecycle_acquire_slot(mut ctrl: [u32]) -> Option<RingSlot> {
+    if ctrl.len() < CTRL_LEN || ctrl[CTRL_MAGIC_IDX] != CTRL_MAGIC { return Option.None }
+    let raw_slot: u32 = ctrl[CTRL_ACTIVE_SLOT] % RING_SLOTS
+    let slot: RingSlot = if raw_slot < 3u32 { raw_slot } else { return Option.None }
+    let base: u64 = CTRL_SLOT_BASE + slot.to_u64() * CTRL_SLOT_STRIDE
+    if ctrl[base + SLOT_BUSY] != 0u32 {
+        ctrl[CTRL_BACKPRESSURE] += 1u32
+        return Option.None
+    }
+    Option.Some(slot)
+}
+
+/// Commits `slot` with the exact `(epoch, device_gen, serial, res_gen)` lease token.
+@overflow(wrap)
+pub fn lifecycle_commit_slot(mut ctrl: [u32], slot: RingSlot, serial: u32) {
+    let base: u64 = CTRL_SLOT_BASE + slot.to_u64() * CTRL_SLOT_STRIDE
+    ctrl[base + SLOT_BUSY] = 1u32
+    ctrl[base + SLOT_EPOCH] = ctrl[CTRL_EPOCH]
+    ctrl[base + SLOT_DEV_GEN] = ctrl[CTRL_DEVICE_GEN]
+    ctrl[base + SLOT_SERIAL] = serial
+    ctrl[base + SLOT_RES_GEN] = ctrl[CTRL_RES_GEN]
+    ctrl[CTRL_IN_FLIGHT] += 1u32
+    let next_s: u32 = serial + 1u32
+    ctrl[CTRL_NEXT_SERIAL] = if next_s == 0u32 { 1u32 } else { next_s }
+    ctrl[CTRL_ACTIVE_SLOT] = (slot + 1u32) % RING_SLOTS
+}
+
+priv fn res_gen_in_use(ctrl: [u32], gen: u32) -> bool {
+    for s in 0..RING_SLOTS.to_u64() {
+        let base: u64 = CTRL_SLOT_BASE + s * CTRL_SLOT_STRIDE
+        if ctrl[base + SLOT_BUSY] != 0u32 && ctrl[base + SLOT_RES_GEN] == gen {
+            return true
+        }
+    }
+    false
+}
+
+/// Retires an exact `(epoch, device_gen, serial)` fence in any completion order.
+/// Returns `1` if a live slot matched and retired, or `0` for stale/duplicate callbacks.
+@overflow(wrap)
+pub fn lifecycle_retire_fence(mut ctrl: [u32], epoch: u32, device_gen: u32, serial: u32) -> u32 {
+    if ctrl.len() < CTRL_LEN || ctrl[CTRL_MAGIC_IDX] != CTRL_MAGIC { return 0u32 }
+    if serial == 0u32 { return 0u32 }
+    for s in 0..RING_SLOTS.to_u64() {
+        let base: u64 = CTRL_SLOT_BASE + s * CTRL_SLOT_STRIDE
+        if ctrl[base + SLOT_BUSY] != 0u32
+            && ctrl[base + SLOT_EPOCH] == epoch
+            && ctrl[base + SLOT_DEV_GEN] == device_gen
+            && ctrl[base + SLOT_SERIAL] == serial
+        {
+            ctrl[base + SLOT_BUSY] = 0u32
+            ctrl[base + SLOT_EPOCH] = 0u32
+            ctrl[base + SLOT_DEV_GEN] = 0u32
+            ctrl[base + SLOT_SERIAL] = 0u32
+            ctrl[base + SLOT_RES_GEN] = 0u32
+            if ctrl[CTRL_IN_FLIGHT] > 0u32 {
+                ctrl[CTRL_IN_FLIGHT] -= 1u32
+            }
+            ctrl[CTRL_RETIRED_TOTAL] += 1u32
+            if ctrl[CTRL_RETIRED_PENDING] != 0u32 {
+                let pending_gen: u32 = ctrl[CTRL_RETIRED_RES_GEN]
+                if !res_gen_in_use(ctrl, pending_gen) {
+                    ctrl[CTRL_RETIRED_PENDING] = 0u32
+                    ctrl[CTRL_RECLAIMED_RES] += 1u32
+                }
+            }
+            return 1u32
+        }
+    }
+    0u32
+}
+
+/// Handles WebGPU device loss: bumps `device_gen` and `res_gen`, invalidates stale
+/// in-flight leases, marks storage buffers dirty for re-seeding, and returns the new `device_gen`.
+@overflow(wrap)
+pub fn lifecycle_device_lost(mut ctrl: [u32], new_device_gen: u32) -> u32 {
+    if ctrl.len() < CTRL_LEN || ctrl[CTRL_MAGIC_IDX] != CTRL_MAGIC { return 0u32 }
+    let old_dev: u32 = ctrl[CTRL_DEVICE_GEN]
+    let next_dev: u32 = if new_device_gen > old_dev { new_device_gen } else { old_dev + 1u32 }
+    let final_dev: u32 = if next_dev == 0u32 { 1u32 } else { next_dev }
+    let old_res: u32 = ctrl[CTRL_RES_GEN]
+    let next_res: u32 = if old_res == 0xFFFF_FFFFu32 { 1u32 } else { old_res + 1u32 }
+
+    clear_slots(mut ctrl)
+    ctrl[CTRL_DEVICE_GEN] = final_dev
+    ctrl[CTRL_IN_FLIGHT] = 0u32
+    ctrl[CTRL_ACTIVE_SLOT] = 0u32
+    ctrl[CTRL_PING_PONG] = 0u32
+    ctrl[CTRL_GPU_DIRTY] = 1u32
+    ctrl[CTRL_RETIRED_PENDING] = 1u32
+    ctrl[CTRL_RETIRED_RES_GEN] = old_res
+    ctrl[CTRL_RES_GEN] = next_res
+    ctrl[CTRL_RECLAIMED_RES] += 1u32
+    final_dev
+}
+
+pub fn cmd_push_raw(
+    mut cmd: [u32],
+    count: u32,
+    op: CmdOp,
+    a: u32,
+    b: u32,
+    c: u32,
+    d: u32,
+    e: u32,
+    f: u32,
+    g: u32,
+) -> u32 {
+    let base: u64 = CMD_HDR_LEN + count.to_u64() * CMD_STRIDE
+    if base + CMD_STRIDE > cmd.len() || base + CMD_STRIDE > CMD_BUF_LEN { return count }
+    cmd[base] = op.to_u64().to_u32()
+    cmd[base + 1] = a
+    cmd[base + 2] = b
+    cmd[base + 3] = c
+    cmd[base + 4] = d
+    cmd[base + 5] = e
+    cmd[base + 6] = f
+    cmd[base + 7] = g
+    count + 1u32
+}
+
+pub fn cmd_write_header_raw(
+    mut cmd: [u32],
+    cmd_count: u32,
+    upload_bytes: u32,
+    ring_slot: RingSlot,
+    fence_serial: u32,
+    in_flight: u32,
+    compute_passes: u32,
+) {
+    cmd[0] = CMD_MAGIC
+    cmd[1] = CMD_VERSION
+    cmd[2] = cmd_count
+    cmd[3] = upload_bytes
+    cmd[4] = ring_slot.to_u64().to_u32()
+    cmd[5] = fence_serial
+    cmd[6] = in_flight
+    cmd[7] = compute_passes
+}

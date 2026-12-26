@@ -1,0 +1,9 @@
+Package {
+    name: "cart_wave_mesh"
+    src: "src"
+    entry: "cart_wave.root"
+    deps: [Dep { name: "gw_abi", source: .Path { path: "../../crates/gw_abi" }, caps: [] }]
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["cart_*"] }
+}

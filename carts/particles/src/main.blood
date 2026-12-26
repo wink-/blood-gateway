@@ -1,0 +1,848 @@
+// Cartridge 1: Particle Field (Gateway v3 ABI)
+// Drives up to 65,536 GPU particles (1-pass Vortex/Orbital or 3-pass Boids compute)
+// or up to 4,096 deterministic CPU SoA particles through `gw_abi.GpuSink` and
+// emits semantic JSON telemetry through `gw_abi.SceneSink`.
+namespace cart_particles
+
+const CART_ID: u32 = 1u32
+const MAX_CPU_ENTITIES: u64 = 4096
+const MAX_GPU_ENTITIES: u64 = 65536
+const STATE_PLANES: u64 = 8
+const INST_STRIDE: u64 = 8
+const GRID_DIM: u64 = 16
+const GRID_CELLS: u64 = 256
+const WG_SIZE: u32 = 64u32
+const ROOT_MAGIC: u32 = 0x5041_5232u32
+
+const META_JSON: str = "{\"id\":\"particles\",\"name\":\"Particle Field\",\"tagline\":\"65,536-entity WebGPU 1-pass / 3-pass compute + deterministic CPU SoA fallback\",\"modes\":[\"Vortex Fluid\",\"Swarm Boids\",\"Orbital Gravity\"],\"unitLabel\":\"Entities\",\"unitMinGpu\":1024,\"unitStepGpu\":1024,\"unitMinCpu\":512,\"unitStepCpu\":256,\"p0\":{\"label\":\"Gravity\",\"min\":-1,\"max\":1,\"step\":0.05,\"def\":0.25},\"p1\":{\"label\":\"Drag\",\"min\":0,\"max\":4,\"step\":0.05,\"def\":1.15},\"action\":\"Splash\"}"
+
+priv fn rand_unit(mut rng: u32) -> f32 {
+    let next: u32 = gw_abi.splitmix32(rng)
+    rng = next
+    (next >> 8u32).to_f32() * (1.0 / 16777216.0)
+}
+
+priv fn count_valid(count: u32, gpu_compute: u32) -> bool {
+    let n: u64 = count.to_u64()
+    if n == 0 { return false }
+    if gpu_compute != 0u32 { n <= MAX_GPU_ENTITIES } else { n <= MAX_CPU_ENTITIES }
+}
+
+priv fn init_buffers_ok(ctrl: [u32], state: [f32], aux: [f32], uniforms: [f32], count: u32, gpu_compute: u32) -> bool {
+    if !count_valid(count, gpu_compute) { return false }
+    let n: u64 = count.to_u64()
+    if ctrl.len() < gw_abi.CTRL_LEN { return false }
+    if aux.len() < n * INST_STRIDE { return false }
+    if uniforms.len() < gw_abi.UNIFORM_LEN { return false }
+    if gpu_compute == 0u32 && state.len() < n * STATE_PLANES { return false }
+    if gpu_compute != 0u32 && state.len() < STATE_PLANES { return false }
+    true
+}
+
+priv fn write_uniforms_common(
+    mut uniforms: [f32],
+    time: f32,
+    dt: f32,
+    aspect: f32,
+    px: f32,
+    py: f32,
+    pdown: u32,
+    mode: u32,
+    count: u32,
+    ticks: f32,
+    avg_speed: f32,
+    max_energy: f32,
+    hash: u64,
+    gravity: f32,
+    drag: f32,
+    theme_light: u32,
+    imp_px: f32,
+    imp_py: f32,
+    imp_str: f32,
+    imp_rad: f32,
+    imp_active: f32,
+    ping_pong: u32,
+    gpu_compute: u32,
+    ring_slot: u32,
+) {
+    let hash_lo: u32 = (hash & 0xffff_ffffu64).to_u32()
+    let hash_hi: u32 = (hash >> 32u64).to_u32()
+    uniforms[0] = time
+    uniforms[1] = dt
+    uniforms[2] = aspect
+    uniforms[3] = px
+    uniforms[4] = py
+    uniforms[5] = if pdown != 0u32 { 1.0 } else { 0.0 }
+    uniforms[6] = mode.to_f32()
+    uniforms[7] = count.to_f32()
+    uniforms[8] = ticks
+    uniforms[9] = avg_speed
+    uniforms[10] = max_energy
+    uniforms[11] = std.f32.from_bits(hash_lo)
+    uniforms[12] = std.f32.from_bits(hash_hi)
+    uniforms[13] = gravity
+    uniforms[14] = drag
+    uniforms[15] = if theme_light != 0u32 { 1.0 } else { 0.0 }
+    uniforms[16] = imp_px
+    uniforms[17] = imp_py
+    uniforms[18] = imp_str
+    uniforms[19] = imp_rad
+    uniforms[20] = imp_active
+    uniforms[21] = ping_pong.to_f32()
+    uniforms[22] = if gpu_compute != 0u32 { 1.0 } else { 0.0 }
+    uniforms[23] = ring_slot.to_f32()
+}
+
+priv fn pack_cpu_frame(
+    state: [f32],
+    mut aux: [f32],
+    mut uniforms: [f32],
+    n: u64,
+    time: f32,
+    dt: f32,
+    aspect: f32,
+    px: f32,
+    py: f32,
+    pdown: u32,
+    mode: u32,
+    ticks: f32,
+    gravity: f32,
+    drag: f32,
+    theme_light: u32,
+    ring_slot: u32,
+) {
+    let off_y: u64 = n
+    let off_vx: u64 = n * 2
+    let off_vy: u64 = n * 3
+    let off_size: u64 = n * 5
+    let off_hue: u64 = n * 6
+    let off_energy: u64 = n * 7
+
+    let mode_f: f32 = mode.to_f32()
+    let speed_sum: f32 = 0.0
+    let max_energy: f32 = 0.0
+    let hash: u64 = gw_abi.FNV_OFFSET
+
+    for i in 0..n {
+        let x: f32 = state[i]
+        let y: f32 = state[off_y + i]
+        let vx: f32 = state[off_vx + i]
+        let vy: f32 = state[off_vy + i]
+        let sz: f32 = state[off_size + i]
+        let hue: f32 = state[off_hue + i]
+        let energy: f32 = state[off_energy + i]
+
+        let base: u64 = i * INST_STRIDE
+        aux[base] = x
+        aux[base + 1] = y
+        aux[base + 2] = vx
+        aux[base + 3] = vy
+        aux[base + 4] = sz
+        aux[base + 5] = hue
+        aux[base + 6] = energy
+        aux[base + 7] = mode_f
+
+        let spd: f32 = std.f32.sqrt(vx * vx + vy * vy)
+        speed_sum += spd
+        if energy > max_energy { max_energy = energy }
+
+        hash = gw_abi.fnv_mix(hash, std.f32.to_bits(x).to_u64())
+        hash = gw_abi.fnv_mix(hash, std.f32.to_bits(y).to_u64())
+        hash = gw_abi.fnv_mix(hash, std.f32.to_bits(vx).to_u64())
+        hash = gw_abi.fnv_mix(hash, std.f32.to_bits(vy).to_u64())
+    }
+
+    write_uniforms_common(
+        mut uniforms, time, dt, aspect, px, py, pdown, mode, n.to_u32(), ticks,
+        speed_sum / n.to_f32(), max_energy, hash, gravity, drag, theme_light,
+        0.0, 0.0, 0.0, 0.0, 0.0, 0u32, 0u32, ring_slot,
+    )
+}
+
+priv fn step_cpu_soa(
+    mut state: [f32],
+    mut aux: [f32],
+    mut uniforms: [f32],
+    n: u64,
+    time: f32,
+    cdt: f32,
+    caspect: f32,
+    cpx: f32,
+    cpy: f32,
+    pdown: u32,
+    m: u32,
+    ticks: f32,
+    cgrav: f32,
+    cdrag: f32,
+    theme_light: u32,
+    ring_slot: u32,
+) {
+    let off_y: u64 = n
+    let off_vx: u64 = n * 2
+    let off_vy: u64 = n * 3
+    let off_phase: u64 = n * 4
+    let off_energy: u64 = n * 7
+
+    let inv_2aspect: f32 = 1.0 / (2.0 * caspect)
+    let grid_f: f32 = GRID_DIM.to_f32()
+
+    let sum_x: [f32; 256] = [0.0; 256]
+    let sum_y: [f32; 256] = [0.0; 256]
+    let sum_vx: [f32; 256] = [0.0; 256]
+    let sum_vy: [f32; 256] = [0.0; 256]
+    let cell_n: [f32; 256] = [0.0; 256]
+
+    if m == 1u32 {
+        for i in 0..n {
+            let x: f32 = state[i]
+            let y: f32 = state[off_y + i]
+            let gx_f: f32 = gw_abi.clamp_f32((x + caspect) * inv_2aspect * grid_f, 0.0, 15.999)
+            let gy_f: f32 = gw_abi.clamp_f32((y + 1.0) * 0.5 * grid_f, 0.0, 15.999)
+            let cell: u64 = gy_f.to_u64() * GRID_DIM + gx_f.to_u64()
+            if cell < GRID_CELLS {
+                sum_x[cell] += x
+                sum_y[cell] += y
+                sum_vx[cell] += state[off_vx + i]
+                sum_vy[cell] += state[off_vy + i]
+                cell_n[cell] += 1.0
+            }
+        }
+    }
+
+    let wa_x: f32 = std.f32.cos(time * 0.65) * caspect * 0.42
+    let wa_y: f32 = std.f32.sin(time * 0.91) * 0.34
+    let wb_x: f32 = -wa_x * 0.95
+    let wb_y: f32 = -std.f32.sin(time * 0.65 + 0.7) * 0.38
+
+    let damp: f32 = gw_abi.clamp_f32(1.0 - cdrag * cdt, 0.05, 1.0)
+    let energy_decay: f32 = gw_abi.clamp_f32(1.0 - 1.35 * cdt, 0.0, 1.0)
+
+    for i in 0..n {
+        let x: f32 = state[i]
+        let y: f32 = state[off_y + i]
+        let vx: f32 = state[off_vx + i]
+        let vy: f32 = state[off_vy + i]
+        let phase: f32 = state[off_phase + i]
+        let energy: f32 = state[off_energy + i] * energy_decay
+
+        let ax: f32 = 0.0
+        let ay: f32 = 0.0
+
+        if m == 0u32 {
+            let fx: f32 = x * 2.15
+            let fy: f32 = y * 2.15
+            let curl_x: f32 = std.f32.sin(fy * 1.4 + time * 1.1) + 0.55 * std.f32.cos(fx * 1.9 - time * 0.75 + phase * 0.15)
+            let curl_y: f32 = std.f32.cos(fx * 1.4 - time * 0.95) - 0.55 * std.f32.sin(fy * 1.9 + time * 0.8 + phase * 0.15)
+            ax = curl_x * 0.95
+            ay = curl_y * 0.95 - cgrav * 0.45
+
+            let r2: f32 = x * x + y * y + 0.09
+            ax += (-y * 0.28 - x * 0.08) / r2
+            ay += (x * 0.28 - y * 0.08) / r2
+
+            let pdx: f32 = cpx - x
+            let pdy: f32 = cpy - y
+            let pd2: f32 = pdx * pdx + pdy * pdy
+            if pdown != 0u32 {
+                let inv_p: f32 = 1.0 / (pd2 + 0.05)
+                ax += (pdx * 0.55 - pdy * 0.65) * inv_p
+                ay += (pdy * 0.55 + pdx * 0.65) * inv_p
+                if pd2 < 0.25 { energy += (0.25 - pd2) * 3.0 * cdt }
+            } else if pd2 < 0.18 {
+                let push: f32 = (0.18 - pd2) * 4.5
+                ax -= pdx * push
+                ay -= pdy * push
+                energy += push * 0.25 * cdt
+            }
+        } else if m == 1u32 {
+            let gx_i: i32 = gw_abi.clamp_f32((x + caspect) * inv_2aspect * grid_f, 0.0, 15.999).to_i32()
+            let gy_i: i32 = gw_abi.clamp_f32((y + 1.0) * 0.5 * grid_f, 0.0, 15.999).to_i32()
+
+            let cx: f32 = 0.0
+            let cy: f32 = 0.0
+            let avx: f32 = 0.0
+            let avy: f32 = 0.0
+            let cnt: f32 = 0.0
+            let sep_x: f32 = 0.0
+            let sep_y: f32 = 0.0
+
+            let dy_cell: i32 = -1i32
+            while dy_cell <= 1i32 {
+                let ny_i: i32 = gy_i + dy_cell
+                if ny_i >= 0i32 && ny_i < 16i32 {
+                    let dx_cell: i32 = -1i32
+                    while dx_cell <= 1i32 {
+                        let nx_i: i32 = gx_i + dx_cell
+                        if nx_i >= 0i32 && nx_i < 16i32 {
+                            let cidx: u64 = (ny_i * 16i32 + nx_i).to_u64()
+                            let cn: f32 = cell_n[cidx]
+                            if cn > 0.0 {
+                                cx += sum_x[cidx]
+                                cy += sum_y[cidx]
+                                avx += sum_vx[cidx]
+                                avy += sum_vy[cidx]
+                                cnt += cn
+                                let mx: f32 = sum_x[cidx] / cn
+                                let my: f32 = sum_y[cidx] / cn
+                                let rx: f32 = x - mx
+                                let ry: f32 = y - my
+                                let rd2: f32 = rx * rx + ry * ry + 0.008
+                                if rd2 < 0.055 {
+                                    let w: f32 = cn * (0.055 - rd2) / rd2
+                                    sep_x += rx * w
+                                    sep_y += ry * w
+                                }
+                            }
+                        }
+                        dx_cell += 1i32
+                    }
+                }
+                dy_cell += 1i32
+            }
+
+            if cnt > 1.5 {
+                let inv_c: f32 = 1.0 / (cnt - 1.0)
+                let mean_x: f32 = (cx - x) * inv_c
+                let mean_y: f32 = (cy - y) * inv_c
+                let mean_vx: f32 = (avx - vx) * inv_c
+                let mean_vy: f32 = (avy - vy) * inv_c
+                ax += (mean_x - x) * 1.45 + (mean_vx - vx) * 2.15 + sep_x * 0.42
+                ay += (mean_y - y) * 1.45 + (mean_vy - vy) * 2.15 + sep_y * 0.42
+            }
+
+            let spd0: f32 = std.f32.sqrt(vx * vx + vy * vy)
+            if spd0 > 0.01 {
+                let boost: f32 = (0.78 - spd0) * 1.65
+                ax += (vx / spd0) * boost
+                ay += (vy / spd0) * boost
+            } else {
+                ax += std.f32.cos(phase + time) * 0.8
+                ay += std.f32.sin(phase + time) * 0.8
+            }
+
+            ax += -x * 0.14
+            ay += -y * 0.18 - cgrav * 0.18
+
+            let pdx: f32 = cpx - x
+            let pdy: f32 = cpy - y
+            let pd2: f32 = pdx * pdx + pdy * pdy
+            if pdown != 0u32 {
+                let inv_p: f32 = 1.0 / (pd2 + 0.06)
+                ax += pdx * 0.9 * inv_p
+                ay += pdy * 0.9 * inv_p
+                if pd2 < 0.25 { energy += (0.25 - pd2) * 3.5 * cdt }
+            } else if pd2 < 0.22 {
+                let flee: f32 = (0.22 - pd2) * 6.5
+                ax -= pdx * flee
+                ay -= pdy * flee
+                energy += flee * 0.18 * cdt
+            }
+        } else {
+            let well_g: f32 = 0.42 + std.f32.abs(cgrav) * 0.65
+
+            let dax: f32 = wa_x - x
+            let day: f32 = wa_y - y
+            let da2: f32 = dax * dax + day * day + 0.045
+            let fa: f32 = well_g / da2
+            ax += dax * fa - day * fa * 0.28
+            ay += day * fa + dax * fa * 0.28
+
+            let dbx: f32 = wb_x - x
+            let dby: f32 = wb_y - y
+            let db2: f32 = dbx * dbx + dby * dby + 0.045
+            let fb: f32 = well_g * 0.92 / db2
+            ax += dbx * fb + dby * fb * 0.24
+            ay += dby * fb - dbx * fb * 0.24
+
+            if pdown != 0u32 {
+                let pdx: f32 = cpx - x
+                let pdy: f32 = cpy - y
+                let pd2: f32 = pdx * pdx + pdy * pdy + 0.035
+                let fp: f32 = 0.85 / pd2
+                ax += pdx * fp - pdy * fp * 0.22
+                ay += pdy * fp + pdx * fp * 0.22
+                if pd2 < 0.28 { energy += (0.28 - pd2) * 2.8 * cdt }
+            }
+        }
+
+        let nvx: f32 = (vx + ax * cdt) * damp
+        let nvy: f32 = (vy + ay * cdt) * damp
+        let spd: f32 = std.f32.sqrt(nvx * nvx + nvy * nvy)
+        let max_spd: f32 = if m == 2u32 { 2.6 } else { 2.1 }
+        if spd > max_spd {
+            let sscale: f32 = max_spd / spd
+            nvx *= sscale
+            nvy *= sscale
+            spd = max_spd
+        }
+
+        let nx: f32 = x + nvx * cdt
+        let ny: f32 = y + nvy * cdt
+
+        let bx: f32 = caspect - 0.02
+        let by: f32 = 0.98
+        if nx > bx {
+            nx = bx
+            nvx = -std.f32.abs(nvx) * 0.78
+        } else if nx < -bx {
+            nx = -bx
+            nvx = std.f32.abs(nvx) * 0.78
+        }
+        if ny > by {
+            ny = by
+            nvy = -std.f32.abs(nvy) * 0.78
+        } else if ny < -by {
+            ny = -by
+            nvy = std.f32.abs(nvy) * 0.78
+        }
+
+        let speed_glow: f32 = gw_abi.clamp_f32(spd * 0.55, 0.0, 1.0)
+        if speed_glow > energy { energy = speed_glow }
+        energy = gw_abi.clamp_f32(energy, 0.0, 1.5)
+
+        state[i] = gw_abi.safe_f32(nx, 0.0)
+        state[off_y + i] = gw_abi.safe_f32(ny, 0.0)
+        state[off_vx + i] = gw_abi.safe_f32(nvx, 0.0)
+        state[off_vy + i] = gw_abi.safe_f32(nvy, 0.0)
+        state[off_energy + i] = gw_abi.safe_f32(energy, 0.0)
+    }
+
+    pack_cpu_frame(state, mut aux, mut uniforms, n, time, cdt, caspect, cpx, cpy, pdown, m, ticks, cgrav, cdrag, theme_light, ring_slot)
+}
+
+@export("cart_ctrl_len")
+pub fn cart_ctrl_len() -> u32 { gw_abi.CTRL_LEN.to_u32() }
+
+@export("cart_cmd_capacity")
+pub fn cart_cmd_capacity() -> u32 { gw_abi.CMD_BUF_LEN.to_u32() }
+
+@export("cart_desc")
+pub fn cart_desc(mut out: [u32]) -> u32 {
+    let meta_bytes: [u8] = META_JSON
+    gw_abi.write_desc(
+        mut out,
+        CART_ID,
+        gw_abi.CART_KIND_PARTICLES,
+        gw_abi.CAP_GPU_COMPUTE
+            | gw_abi.CAP_CPU_FALLBACK
+            | gw_abi.CAP_INTERACTIVE_DRAG
+            | gw_abi.CAP_SEMANTIC_TREE
+            | gw_abi.CAP_PATCH_CONSUMER,
+        MAX_GPU_ENTITIES.to_u32(),
+        MAX_CPU_ENTITIES.to_u32(),
+        16384u32,
+        2048u32,
+        STATE_PLANES.to_u32(),
+        (MAX_CPU_ENTITIES * STATE_PLANES).to_u32(),
+        (MAX_GPU_ENTITIES * INST_STRIDE).to_u32(),
+        (MAX_CPU_ENTITIES * INST_STRIDE).to_u32(),
+        gw_abi.UNIFORM_LEN.to_u32(),
+        meta_bytes.len().to_u32(),
+    )
+}
+
+@export("cart_meta_json")
+pub fn cart_meta_json(mut out: [u8]) -> u32 {
+    gw_abi.copy_meta_json(META_JSON, mut out)
+}
+
+@export("cart_init")
+pub fn cart_init(
+    mut ctrl: [u32],
+    mut state: [f32],
+    mut aux: [f32],
+    mut uniforms: [f32],
+    count: u32,
+    seed: u32,
+    gpu_compute: u32,
+) -> u32 {
+    if !init_buffers_ok(ctrl, state, aux, uniforms, count, gpu_compute) { return 0u32 }
+    let n: u64 = count.to_u64()
+    let rng: u32 = seed ^ 0xa53a9b7du32
+
+    let off_y: u64 = n
+    let off_vx: u64 = n * 2
+    let off_vy: u64 = n * 3
+    let off_phase: u64 = n * 4
+    let off_size: u64 = n * 5
+    let off_hue: u64 = n * 6
+    let off_energy: u64 = n * 7
+
+    let speed_sum: f32 = 0.0
+    let max_energy: f32 = 0.0
+    let hash: u64 = gw_abi.FNV_OFFSET
+
+    for i in 0..n {
+        let u0: f32 = rand_unit(mut rng)
+        let u1: f32 = rand_unit(mut rng)
+        let u2: f32 = rand_unit(mut rng)
+        let u3: f32 = rand_unit(mut rng)
+
+        let frac: f32 = i.to_f32() / n.to_f32()
+        let angle: f32 = frac * std.f32.TAU * 13.0 + u0 * 0.45
+        let radius: f32 = 0.14 + std.f32.sqrt(u1) * 0.78
+        let s: f32 = std.f32.sin(angle)
+        let c: f32 = std.f32.cos(angle)
+        let x: f32 = c * radius * 1.28
+        let y: f32 = s * radius * 0.88
+        let speed: f32 = 0.22 + u2 * 0.42
+        let vx: f32 = -s * speed
+        let vy: f32 = c * speed
+        let phase: f32 = u3 * std.f32.TAU
+        let sz: f32 = 0.65 + u2 * 0.95
+        let energy: f32 = 0.35 + u0 * 0.45
+
+        if gpu_compute != 0u32 {
+            let base: u64 = i * INST_STRIDE
+            aux[base] = x
+            aux[base + 1] = y
+            aux[base + 2] = vx
+            aux[base + 3] = vy
+            aux[base + 4] = phase
+            aux[base + 5] = sz
+            aux[base + 6] = frac
+            aux[base + 7] = energy
+            speed_sum += speed
+            if energy > max_energy { max_energy = energy }
+            if i < 64u64 {
+                hash = gw_abi.fnv_mix(hash, std.f32.to_bits(x).to_u64())
+                hash = gw_abi.fnv_mix(hash, std.f32.to_bits(y).to_u64())
+            }
+        } else {
+            state[i] = x
+            state[off_y + i] = y
+            state[off_vx + i] = vx
+            state[off_vy + i] = vy
+            state[off_phase + i] = phase
+            state[off_size + i] = sz
+            state[off_hue + i] = frac
+            state[off_energy + i] = energy
+        }
+    }
+
+    gw_abi.lifecycle_init(mut ctrl, count, gpu_compute)
+
+    if gpu_compute != 0u32 {
+        write_uniforms_common(
+            mut uniforms, 0.0, 0.016, 1.6, 0.0, 0.0, 0u32, 0u32, count, 0.0,
+            speed_sum / n.to_f32(), max_energy, hash, 0.25, 1.15, 0u32,
+            0.0, 0.0, 0.0, 0.0, 0.0, 0u32, 1u32, 0u32,
+        )
+    } else {
+        pack_cpu_frame(state, mut aux, mut uniforms, n, 0.0, 0.016, 1.6, 0.0, 0.0, 0u32, 0u32, 0.0, 0.25, 1.15, 0u32, 0u32)
+    }
+    count
+}
+
+@export("cart_action")
+pub fn cart_action(
+    mut ctrl: [u32],
+    mut state: [f32],
+    count: u32,
+    px: f32,
+    py: f32,
+    strength: f32,
+    radius: f32,
+    gpu_compute: u32,
+) -> u32 {
+    if ctrl.len() < gw_abi.CTRL_LEN || !count_valid(count, gpu_compute) { return 0u32 }
+
+    let cpx: f32 = gw_abi.clamp_f32(gw_abi.safe_f32(px, 0.0), -6.0, 6.0)
+    let cpy: f32 = gw_abi.clamp_f32(gw_abi.safe_f32(py, 0.0), -6.0, 6.0)
+    let str_v: f32 = gw_abi.clamp_f32(gw_abi.safe_f32(strength, 2.3), -8.0, 8.0)
+    let rad: f32 = gw_abi.clamp_f32(gw_abi.safe_f32(radius, 0.85), 0.05, 4.0)
+
+    if gpu_compute != 0u32 {
+        ctrl[gw_abi.CTRL_IMP_PENDING] = 1u32
+        ctrl[gw_abi.CTRL_IMP_PX] = std.f32.to_bits(cpx)
+        ctrl[gw_abi.CTRL_IMP_PY] = std.f32.to_bits(cpy)
+        ctrl[gw_abi.CTRL_IMP_STR] = std.f32.to_bits(str_v)
+        ctrl[gw_abi.CTRL_IMP_RAD] = std.f32.to_bits(rad)
+        return 1u32
+    }
+
+    let n: u64 = count.to_u64()
+    if state.len() < n * STATE_PLANES { return 0u32 }
+    let rad_sq: f32 = rad * rad
+    let inv_rad: f32 = 1.0 / rad
+    let off_y: u64 = n
+    let off_vx: u64 = n * 2
+    let off_vy: u64 = n * 3
+    let off_energy: u64 = n * 7
+
+    let hit: u32 = 0u32
+    for i in 0..n {
+        let dx: f32 = state[i] - cpx
+        let dy: f32 = state[off_y + i] - cpy
+        let d2: f32 = dx * dx + dy * dy
+        if d2 < rad_sq {
+            let d: f32 = std.f32.sqrt(d2 + 0.0004)
+            let t: f32 = 1.0 - d * inv_rad
+            let falloff: f32 = t * t
+            let nx: f32 = dx / d
+            let ny: f32 = dy / d
+            let push: f32 = str_v * falloff
+            state[off_vx + i] = gw_abi.clamp_f32(state[off_vx + i] + nx * push - ny * push * 0.35, -3.5, 3.5)
+            state[off_vy + i] = gw_abi.clamp_f32(state[off_vy + i] + ny * push + nx * push * 0.35, -3.5, 3.5)
+            state[off_energy + i] = gw_abi.clamp_f32(state[off_energy + i] + falloff * 0.95, 0.0, 1.5)
+            hit += 1u32
+        }
+    }
+    hit
+}
+
+@export("cart_retire_fence")
+pub fn cart_retire_fence(mut ctrl: [u32], epoch: u32, device_gen: u32, serial: u32) -> u32 {
+    gw_abi.lifecycle_retire_fence(mut ctrl, epoch, device_gen, serial)
+}
+
+@export("cart_device_lost")
+pub fn cart_device_lost(mut ctrl: [u32], new_device_gen: u32) -> u32 {
+    gw_abi.lifecycle_device_lost(mut ctrl, new_device_gen)
+}
+
+pub fn plan_frame_with_sink(
+    mut ctrl: [u32],
+    mut cmd: [u32],
+    mut state: [f32],
+    mut aux: [f32],
+    mut uniforms: [f32],
+    count: u32,
+    dt: f32,
+    aspect: f32,
+    px: f32,
+    py: f32,
+    pdown: u32,
+    mode: u32,
+    p0: f32,
+    p1: f32,
+    theme_light: u32,
+    gpu_compute: u32,
+) -> u32 needs { gw_abi.GpuSink } {
+    if cmd.len() < gw_abi.CMD_BUF_LEN { return 0u32 }
+    if !init_buffers_ok(ctrl, state, aux, uniforms, count, gpu_compute) { return 0u32 }
+
+    let slot: gw_abi.RingSlot = match gw_abi.lifecycle_acquire_slot(mut ctrl) {
+        Option.Some(s) => s
+        Option.None => { return 0u32 }
+    }
+    let slot_u32: u32 = slot.to_u64().to_u32()
+
+    let n: u64 = count.to_u64()
+    let m: gw_abi.CartMode = gw_abi.normalize_mode(mode)
+    let m_u32: u32 = m.to_u64().to_u32()
+    let cdt: f32 = gw_abi.clamp_f32(gw_abi.safe_f32(dt, 0.016), 0.0001, 0.05)
+    let caspect: f32 = gw_abi.clamp_f32(gw_abi.safe_f32(aspect, 1.6), 0.25, 4.0)
+    let cpx: f32 = gw_abi.clamp_f32(gw_abi.safe_f32(px, 0.0), -caspect * 1.2, caspect * 1.2)
+    let cpy: f32 = gw_abi.clamp_f32(gw_abi.safe_f32(py, 0.0), -1.2, 1.2)
+    let cgrav: f32 = gw_abi.clamp_f32(gw_abi.safe_f32(p0, 0.25), -2.0, 2.0)
+    let cdrag: f32 = gw_abi.clamp_f32(gw_abi.safe_f32(p1, 1.15), 0.0, 8.0)
+
+    let time: f32 = gw_abi.safe_f32(uniforms[0], 0.0) + cdt
+    let ticks: f32 = gw_abi.safe_f32(uniforms[8], 0.0) + 1.0
+    let epoch: u32 = ctrl[gw_abi.CTRL_EPOCH]
+    let dev_gen: u32 = ctrl[gw_abi.CTRL_DEVICE_GEN]
+    let serial: u32 = ctrl[gw_abi.CTRL_NEXT_SERIAL]
+    let res_gen: u32 = ctrl[gw_abi.CTRL_RES_GEN]
+    let ping_pong: u32 = ctrl[gw_abi.CTRL_PING_PONG] & 1u32
+    let ring_off: u32 = slot_u32 * gw_abi.align_up_u32(gw_abi.UNIFORM_BYTES, gw_abi.RING_SLOT_ALIGN)
+
+    let imp_active: f32 = 0.0
+    let imp_px: f32 = 0.0
+    let imp_py: f32 = 0.0
+    let imp_str: f32 = 0.0
+    let imp_rad: f32 = 0.0
+    if ctrl[gw_abi.CTRL_IMP_PENDING] != 0u32 {
+        imp_active = 1.0
+        imp_px = std.f32.from_bits(ctrl[gw_abi.CTRL_IMP_PX])
+        imp_py = std.f32.from_bits(ctrl[gw_abi.CTRL_IMP_PY])
+        imp_str = std.f32.from_bits(ctrl[gw_abi.CTRL_IMP_STR])
+        imp_rad = std.f32.from_bits(ctrl[gw_abi.CTRL_IMP_RAD])
+        ctrl[gw_abi.CTRL_IMP_PENDING] = 0u32
+    }
+
+    let cc: u32 = 0u32
+    let upload_bytes: u32 = 0u32
+    let compute_passes: u32 = 0u32
+
+    let clear_r: u32 = std.f32.to_bits(if theme_light != 0u32 { 0.965 } else { 0.036 })
+    let clear_g: u32 = std.f32.to_bits(if theme_light != 0u32 { 0.965 } else { 0.034 })
+    let clear_b: u32 = std.f32.to_bits(if theme_light != 0u32 { 0.957 } else { 0.044 })
+    let clear_a: u32 = std.f32.to_bits(1.0)
+
+    cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_BEGIN_FRAME, epoch, dev_gen, serial, slot_u32, ring_off, ping_pong, 0u32)
+    cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_UPLOAD_BUFFER, gw_abi.BUF_UNIFORM_RING, ring_off, gw_abi.SRC_UNIFORMS, 0u32, gw_abi.UNIFORM_BYTES, 0u32, 0u32)
+    upload_bytes += gw_abi.UNIFORM_BYTES
+
+    if gpu_compute != 0u32 {
+        let plan_hash: u64 = gw_abi.FNV_OFFSET
+        plan_hash = gw_abi.fnv_mix(plan_hash, epoch.to_u64())
+        plan_hash = gw_abi.fnv_mix(plan_hash, dev_gen.to_u64())
+        plan_hash = gw_abi.fnv_mix(plan_hash, serial.to_u64())
+        plan_hash = gw_abi.fnv_mix(plan_hash, m_u32.to_u64())
+        plan_hash = gw_abi.fnv_mix(plan_hash, count.to_u64())
+        plan_hash = gw_abi.fnv_mix(plan_hash, std.f32.to_bits(time).to_u64())
+        plan_hash = gw_abi.fnv_mix(plan_hash, std.f32.to_bits(cpx).to_u64())
+        plan_hash = gw_abi.fnv_mix(plan_hash, std.f32.to_bits(cpy).to_u64())
+        if imp_active > 0.5 {
+            plan_hash = gw_abi.fnv_mix(plan_hash, std.f32.to_bits(imp_str).to_u64())
+        }
+
+        write_uniforms_common(
+            mut uniforms, time, cdt, caspect, cpx, cpy, pdown, m_u32, count, ticks,
+            uniforms[9], uniforms[10], plan_hash, cgrav, cdrag, theme_light,
+            imp_px, imp_py, imp_str, imp_rad, imp_active, ping_pong, 1u32, slot_u32,
+        )
+
+        if ctrl[gw_abi.CTRL_GPU_DIRTY] != 0u32 {
+            if ctrl[gw_abi.CTRL_RETIRED_PENDING] != 0u32 {
+                cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_RETIRE_RESOURCE, ctrl[gw_abi.CTRL_RETIRED_RES_GEN], 0u32, 0u32, 0u32, 0u32, 0u32, 0u32)
+                ctrl[gw_abi.CTRL_RETIRED_PENDING] = 0u32
+            }
+            let sim_bytes: u32 = count * 32u32
+            cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_UPLOAD_BUFFER, gw_abi.BUF_SIM_A, 0u32, gw_abi.SRC_AUX, 0u32, sim_bytes, 0u32, 0u32)
+            cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_UPLOAD_BUFFER, gw_abi.BUF_SIM_B, 0u32, gw_abi.SRC_AUX, 0u32, sim_bytes, 0u32, 0u32)
+            upload_bytes += sim_bytes * 2u32
+            ctrl[gw_abi.CTRL_GPU_DIRTY] = 0u32
+        }
+
+        let wg_x: u32 = (count + WG_SIZE - 1u32) / WG_SIZE
+        if m_u32 == 1u32 {
+            cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_DISPATCH_COMPUTE, gw_abi.PIPE_GRID_CLEAR, ping_pong, 4u32, 1u32, 1u32, ring_off, 0u32)
+            cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_DISPATCH_COMPUTE, gw_abi.PIPE_GRID_BIN, ping_pong, wg_x, 1u32, 1u32, ring_off, 0u32)
+            cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_DISPATCH_COMPUTE, gw_abi.PIPE_SIM_STEP, ping_pong, wg_x, 1u32, 1u32, ring_off, 0u32)
+            compute_passes = 3u32
+        } else {
+            cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_DISPATCH_COMPUTE, gw_abi.PIPE_SIM_STEP, ping_pong, wg_x, 1u32, 1u32, ring_off, 0u32)
+            compute_passes = 1u32
+        }
+
+        let rpipe: u32 = if theme_light != 0u32 { gw_abi.PIPE_RENDER_GPU_LIGHT } else { gw_abi.PIPE_RENDER_GPU_DARK }
+        cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_BEGIN_RENDER_PASS, clear_r, clear_g, clear_b, clear_a, 0u32, 0u32, 0u32)
+        cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_DRAW_INSTANCED, rpipe, ping_pong, 6u32, count, ring_off, theme_light, 0u32)
+        cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_END_RENDER_PASS, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32)
+        ctrl[gw_abi.CTRL_PING_PONG] = ping_pong ^ 1u32
+    } else {
+        step_cpu_soa(
+            mut state, mut aux, mut uniforms, n, time, cdt, caspect, cpx, cpy,
+            pdown, m_u32, ticks, cgrav, cdrag, theme_light, slot_u32,
+        )
+        let inst_bytes: u32 = count * 32u32
+        cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_UPLOAD_BUFFER, gw_abi.BUF_INST_CPU, 0u32, gw_abi.SRC_AUX, 0u32, inst_bytes, 0u32, 0u32)
+        upload_bytes += inst_bytes
+        cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_BEGIN_RENDER_PASS, clear_r, clear_g, clear_b, clear_a, 0u32, 0u32, 0u32)
+        cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_DRAW_INSTANCED, gw_abi.PIPE_RENDER_CPU, 0u32, 6u32, count, ring_off, theme_light, 0u32)
+        cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_END_RENDER_PASS, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32)
+        compute_passes = 0u32
+    }
+
+    cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_SUBMIT_FENCE, epoch, dev_gen, serial, slot_u32, res_gen, 0u32, 0u32)
+    gw_abi.lifecycle_commit_slot(mut ctrl, slot, serial)
+    ctrl[gw_abi.CTRL_LAST_CMDS] = cc
+    ctrl[gw_abi.CTRL_LAST_UPLOAD] = upload_bytes
+    gw_abi.GpuSink.finish(mut cmd, cc, upload_bytes, slot, serial, ctrl[gw_abi.CTRL_IN_FLIGHT], compute_passes)
+    cc
+}
+
+@export("cart_plan_frame")
+pub fn cart_plan_frame(
+    mut ctrl: [u32],
+    mut cmd: [u32],
+    mut state: [f32],
+    mut aux: [f32],
+    mut uniforms: [f32],
+    count: u32,
+    dt: f32,
+    aspect: f32,
+    px: f32,
+    py: f32,
+    pdown: u32,
+    mode: u32,
+    p0: f32,
+    p1: f32,
+    theme_light: u32,
+    gpu_compute: u32,
+) -> u32 {
+    provide { gw_abi.GpuSink.CmdStream } {
+        plan_frame_with_sink(
+            mut ctrl, mut cmd, mut state, mut aux, mut uniforms,
+            count, dt, aspect, px, py, pdown, mode, p0, p1, theme_light, gpu_compute,
+        )
+    }
+}
+
+pub fn semantic_json_with_sink(
+    ctrl: [u32],
+    state: [f32],
+    aux: [f32],
+    uniforms: [f32],
+    mut out: [u8],
+) -> u32 needs { gw_abi.SceneSink } {
+    let _ = state
+    let _ = aux
+    if ctrl.len() < gw_abi.CTRL_LEN || uniforms.len() < gw_abi.UNIFORM_LEN || out.len() == 0 {
+        return 0u32
+    }
+    let mode_v: u32 = gw_abi.clamp_f32(gw_abi.safe_f32(uniforms[6], 0.0), 0.0, 2.0).to_u32()
+    let entities_v: u32 = gw_abi.clamp_f32(gw_abi.safe_f32(uniforms[7], 0.0), 0.0, 1000000.0).to_u32()
+    let ticks_v: u32 = gw_abi.clamp_f32(gw_abi.safe_f32(uniforms[8], 0.0), 0.0, 2147483648.0).to_u32()
+    let avg_speed: f32 = gw_abi.safe_f32(uniforms[9], 0.0)
+    let max_energy: f32 = gw_abi.safe_f32(uniforms[10], 0.0)
+    let hash_lo: u32 = std.f32.to_bits(uniforms[11])
+    let hash_hi: u32 = std.f32.to_bits(uniforms[12])
+    let gpu_v: bool = gw_abi.safe_f32(uniforms[22], 0.0) > 0.5
+    let in_flight: u32 = ctrl[gw_abi.CTRL_IN_FLIGHT]
+
+    let p: u32 = gw_abi.SceneSink.begin_doc(mut out, 0u32)
+    p = gw_abi.SceneSink.field_str(mut out, p, "cartridge", "particles", true)
+    p = gw_abi.SceneSink.field_u32(mut out, p, "kind", gw_abi.CART_KIND_PARTICLES, true)
+    p = gw_abi.SceneSink.field_u32(mut out, p, "mode", mode_v, true)
+    p = gw_abi.SceneSink.field_u32(mut out, p, "entities", entities_v, true)
+    p = gw_abi.SceneSink.field_bool(mut out, p, "gpu_compute", gpu_v, true)
+    p = gw_abi.SceneSink.field_f32_2dp(mut out, p, "avg_speed", avg_speed, true)
+    p = gw_abi.SceneSink.field_f32_2dp(mut out, p, "max_energy", max_energy, true)
+    p = gw_abi.SceneSink.field_u32(mut out, p, "ticks", ticks_v, true)
+    p = gw_abi.SceneSink.field_hex64(mut out, p, "state_hash", hash_lo, hash_hi, true)
+    p = gw_abi.SceneSink.field_u32(mut out, p, "in_flight", in_flight, false)
+    gw_abi.SceneSink.end_doc(mut out, p)
+}
+
+@export("cart_semantic_json")
+pub fn cart_semantic_json(
+    ctrl: [u32],
+    state: [f32],
+    aux: [f32],
+    uniforms: [f32],
+    mut out: [u8],
+) -> u32 {
+    provide { gw_abi.SceneSink.JsonWriter } {
+        semantic_json_with_sink(ctrl, state, aux, uniforms, mut out)
+    }
+}
+
+@export("cart_root")
+pub fn root(flag: u32) -> u32 {
+    if flag == ROOT_MAGIC {
+        let desc: [u32; 16] = [0u32; 16]
+        let meta: [u8; 512] = [0u8; 512]
+        let sem: [u8; 512] = [0u8; 512]
+        let ctrl: [u32; 64] = [0u32; 64]
+        let cmd: [u32; 256] = [0u32; 256]
+        let st: [f32; 16] = [0.0; 16]
+        let aux: [f32; 16] = [0.0; 16]
+        let uni: [f32; 24] = [0.0; 24]
+        let _ = cart_ctrl_len()
+        let _ = cart_cmd_capacity()
+        let _ = cart_desc(mut desc)
+        let _ = cart_meta_json(mut meta)
+        let _ = cart_init(mut ctrl, mut st, mut aux, mut uni, 2u32, 1u32, 0u32)
+        let _ = cart_action(mut ctrl, mut st, 2u32, 0.0, 0.0, 1.0, 0.5, 0u32)
+        let _ = cart_plan_frame(mut ctrl, mut cmd, mut st, mut aux, mut uni, 2u32, 0.016, 1.6, 0.0, 0.0, 0u32, 0u32, 0.25, 1.0, 0u32, 0u32)
+        let _ = cart_semantic_json(ctrl, st, aux, uni, mut sem)
+        let ep: u32 = ctrl[gw_abi.CTRL_EPOCH]
+        let dg: u32 = ctrl[gw_abi.CTRL_DEVICE_GEN]
+        let _ = cart_retire_fence(mut ctrl, ep, dg, 1u32)
+        let _ = cart_device_lost(mut ctrl, 2u32)
+    }
+    ROOT_MAGIC
+}

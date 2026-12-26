@@ -1,0 +1,218 @@
+namespace gw_abi
+
+priv fn bytes_eq_str(buf: [u8], len: u32, expected: str) -> bool {
+    let exp: [u8] = expected
+    if len.to_u64() != exp.len() { return false }
+    for i in 0..exp.len() {
+        if buf[i] != exp[i] { return false }
+    }
+    true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn write_sample_semantic(mut buf: [u8]) -> u32 needs { SceneSink } {
+    let p: u32 = SceneSink.begin_doc(mut buf, 0u32)
+    p = SceneSink.field_str(mut buf, p, "kind", "cad\"\\rig", true)
+    p = SceneSink.field_u32(mut buf, p, "parts", 2u32, true)
+    p = SceneSink.field_i32(mut buf, p, "offset", -42i32, true)
+    p = SceneSink.field_f32_2dp(mut buf, p, "nx", -0.97f32, true)
+    p = SceneSink.field_f32_2dp(mut buf, p, "zero", -0.0f32, true)
+    p = SceneSink.field_f32_2dp(mut buf, p, "len", 12.34f32, true)
+    p = SceneSink.field_bool(mut buf, p, "hit", true, true)
+    p = SceneSink.field_bool(mut buf, p, "ok", false, true)
+    p = SceneSink.field_hex64(mut buf, p, "hash", 0x84222325u32, 0xcbf29ce4u32, false)
+    SceneSink.end_doc(mut buf, p)
+}
+
+test "abi v3 constants and refinement types validate bounds" {
+    assert ABI_MAGIC == 0x4757_5633u32
+    assert ABI_VERSION == 3u32
+    assert CART_KIND_CUSTOM_SHADER == 5u32
+    assert PIPE_RENDER_CUSTOM_FS == 100u32
+    assert CAP_CUSTOM_SHADER == 8u32
+    assert CAP_SEMANTIC_TREE == 16u32
+    assert CAP_PATCH_PRODUCER == 32u32
+    assert CAP_PATCH_CONSUMER == 64u32
+    assert CAP_DYNAMIC_ASSEMBLY == 128u32
+
+    assert RingSlot.check(0u32) is .Some(_)
+    assert RingSlot.check(2u32) is .Some(_)
+    assert RingSlot.check(3u32) is .None
+
+    assert CartMode.check(0u32) is .Some(_)
+    assert CartMode.check(2u32) is .Some(_)
+    assert CartMode.check(3u32) is .None
+
+    assert CmdOp.check(1u32) is .Some(_)
+    assert CmdOp.check(9u32) is .Some(_)
+    assert CmdOp.check(0u32) is .None
+    assert CmdOp.check(10u32) is .None
+
+    assert CartKind.check(1u32) is .Some(_)
+    assert CartKind.check(5u32) is .Some(_)
+    assert CartKind.check(0u32) is .None
+    assert CartKind.check(6u32) is .None
+
+    assert align_up_u32(96u32, 256u32) == 256u32
+    assert align_up_u32(256u32, 256u32) == 256u32
+    assert align_up_u32(100u32, 3u32) == 0u32
+
+    let desc: [u32; 16] = [0u32; 16]
+    let dlen: u32 = write_desc(
+        mut desc,
+        5u32,
+        CART_KIND_CUSTOM_SHADER,
+        CAP_CUSTOM_SHADER | CAP_SEMANTIC_TREE,
+        1u32,
+        1u32,
+        1u32,
+        1u32,
+        0u32,
+        0u32,
+        64u32,
+        64u32,
+        24u32,
+        0u32,
+    )
+    assert dlen == 16u32
+    assert desc[0] == ABI_MAGIC
+    assert desc[1] == 3u32
+    assert desc[3] == 5u32
+    assert desc[4] == 24u32
+    assert desc[15] == CMD_MAGIC
+}
+
+test "GpuSink StrictCheck middleware validates command stream" {
+    provide { GpuSink.CmdStream, GpuSink.StrictCheck } {
+        let cmd: [u32; 256] = [0u32; 256]
+        let cc: u32 = 0u32
+        cc = GpuSink.emit(mut cmd, cc, CMD_BEGIN_FRAME, 1u32, 1u32, 1u32, 0u32, 0u32, 0u32, 0u32)
+        cc = GpuSink.emit(mut cmd, cc, CMD_UPLOAD_BUFFER, BUF_UNIFORM_RING, 0u32, SRC_UNIFORMS, 0u32, UNIFORM_BYTES, 0u32, 0u32)
+        cc = GpuSink.emit(mut cmd, cc, CMD_SUBMIT_FENCE, 1u32, 1u32, 1u32, 0u32, 1u32, 0u32, 0u32)
+        GpuSink.finish(mut cmd, cc, UNIFORM_BYTES, 0u32, 1u32, 1u32, 0u32)
+        assert cmd[0] == CMD_MAGIC
+        assert cmd[1] == CMD_VERSION
+        assert cmd[2] == 3u32
+        assert cmd[3] == UNIFORM_BYTES
+    }
+}
+
+test "SceneSink JsonWriter and StrictSemantic emit exact zero-alloc JSON" {
+    provide { SceneSink.JsonWriter, SceneSink.StrictSemantic } {
+        let buf: [u8; 256] = [0u8; 256]
+        let len: u32 = write_sample_semantic(mut buf)
+        let expected: str = "{\"kind\":\"cad\\\"\\\\rig\",\"parts\":2,\"offset\":-42,\"nx\":-0.97,\"zero\":0.00,\"len\":12.34,\"hit\":true,\"ok\":false,\"hash\":\"0xcbf29ce484222325\"}"
+        assert bytes_eq_str(buf, len, expected)
+    }
+}
+
+test "SceneSink handles raw, i32 min, tiny f32, non-finite f32, control escaping, and overflow" {
+    provide { SceneSink.JsonWriter } {
+        let buf: [u8; 256] = [0u8; 256]
+        let p: u32 = SceneSink.begin_doc(mut buf, 0u32)
+        p = SceneSink.field_i32(mut buf, p, "min", -2147483648i32, true)
+        p = SceneSink.field_f32_2dp(mut buf, p, "nan", std.f32.NAN, true)
+        p = SceneSink.field_f32_2dp(mut buf, p, "inf", std.f32.INFINITY, true)
+        p = SceneSink.field_f32_2dp(mut buf, p, "neg_tiny", -0.001f32, true)
+        p = SceneSink.field_f32_2dp(mut buf, p, "small", -0.05f32, true)
+        p = SceneSink.field_str(mut buf, p, "ctrl", "a\nb\tc\u{01}", true)
+        p = SceneSink.raw(mut buf, p, "\"arr\":[1,2]")
+        p = SceneSink.end_doc(mut buf, p)
+        let expected: str = "{\"min\":-2147483648,\"nan\":0.00,\"inf\":0.00,\"neg_tiny\":0.00,\"small\":-0.05,\"ctrl\":\"a\\nb\\tc\\u0001\",\"arr\":[1,2]}"
+        assert bytes_eq_str(buf, p, expected)
+
+        // Overflow latches cleanly to 0u32.
+        let tiny: [u8; 8] = [0u8; 8]
+        let t: u32 = SceneSink.begin_doc(mut tiny, 0u32)
+        assert t == 1u32
+        t = SceneSink.field_str(mut tiny, t, "key", "value_too_long", true)
+        assert t == 0u32
+        t = SceneSink.field_u32(mut tiny, t, "x", 1u32, false)
+        assert t == 0u32
+        t = SceneSink.end_doc(mut tiny, t)
+        assert t == 0u32
+        assert SceneSink.begin_doc(mut tiny, 8u32) == 0u32
+    }
+}
+
+test "FrameRing acquires 3 RingSlots then applies backpressure" {
+    let ctrl: [u32; 64] = [0u32; 64]
+    lifecycle_init(mut ctrl, 64u32, 1u32)
+
+    let s0: Option<RingSlot> = lifecycle_acquire_slot(mut ctrl)
+    assert s0 is .Some(v0) && v0 == 0u32
+    lifecycle_commit_slot(mut ctrl, 0u32, 1u32)
+
+    let s1: Option<RingSlot> = lifecycle_acquire_slot(mut ctrl)
+    assert s1 is .Some(v1) && v1 == 1u32
+    lifecycle_commit_slot(mut ctrl, 1u32, 2u32)
+
+    let s2: Option<RingSlot> = lifecycle_acquire_slot(mut ctrl)
+    assert s2 is .Some(v2) && v2 == 2u32
+    lifecycle_commit_slot(mut ctrl, 2u32, 3u32)
+
+    assert lifecycle_acquire_slot(mut ctrl) is .None
+    assert ctrl[CTRL_BACKPRESSURE] == 1u32
+    assert ctrl[CTRL_IN_FLIGHT] == 3u32
+
+    let ep: u32 = ctrl[CTRL_EPOCH]
+    let dg: u32 = ctrl[CTRL_DEVICE_GEN]
+    assert lifecycle_retire_fence(mut ctrl, ep, dg, 3u32) == 1u32
+    assert lifecycle_retire_fence(mut ctrl, ep, dg, 3u32) == 0u32
+    assert lifecycle_retire_fence(mut ctrl, ep, dg, 1u32) == 1u32
+    assert lifecycle_retire_fence(mut ctrl, ep, dg, 2u32) == 1u32
+    assert ctrl[CTRL_IN_FLIGHT] == 0u32
+    assert ctrl[CTRL_RETIRED_TOTAL] == 3u32
+}
+
+test "device loss bumps generations and invalidates old fences" {
+    let ctrl: [u32; 64] = [0u32; 64]
+    lifecycle_init(mut ctrl, 128u32, 1u32)
+    let ep: u32 = ctrl[CTRL_EPOCH]
+    let s0: Option<RingSlot> = lifecycle_acquire_slot(mut ctrl)
+    assert s0 is .Some(_)
+    lifecycle_commit_slot(mut ctrl, 0u32, 1u32)
+
+    let new_dev: u32 = lifecycle_device_lost(mut ctrl, 0u32)
+    assert new_dev == 2u32
+    assert ctrl[CTRL_IN_FLIGHT] == 0u32
+    assert ctrl[CTRL_GPU_DIRTY] == 1u32
+    assert ctrl[CTRL_RETIRED_PENDING] == 1u32
+    assert lifecycle_retire_fence(mut ctrl, ep, 1u32, 1u32) == 0u32
+}
+
+test "random interleaved lifecycle ops preserve invariants" (seed: u64, mut random: std.Tape) {
+    let ctrl: [u32; 64] = [0u32; 64]
+    lifecycle_init(mut ctrl, 64u32 + seed.to_u32() % 16u32, 1u32)
+    let serials: [u32; 3] = [0u32; 3]
+    let devs: [u32; 3] = [0u32; 3]
+
+    for _ in 0..24 {
+        let op: u64 = random.pick(4)
+        if op <= 1 {
+            match lifecycle_acquire_slot(mut ctrl) {
+                Option.Some(slot) => {
+                    let ser: u32 = ctrl[CTRL_NEXT_SERIAL]
+                    let dg: u32 = ctrl[CTRL_DEVICE_GEN]
+                    lifecycle_commit_slot(mut ctrl, slot, ser)
+                    let idx: u64 = slot.to_u64()
+                    serials[idx] = ser
+                    devs[idx] = dg
+                }
+                Option.None => {
+                    let act: u64 = ctrl[CTRL_ACTIVE_SLOT].to_u64()
+                    assert ctrl[CTRL_SLOT_BASE + act * CTRL_SLOT_STRIDE + SLOT_BUSY] == 1u32
+                    assert ctrl[CTRL_IN_FLIGHT] > 0u32 && ctrl[CTRL_IN_FLIGHT] <= RING_SLOTS
+                }
+            }
+        } else if op == 2 {
+            let idx: u64 = random.pick(3)
+            let ep: u32 = ctrl[CTRL_EPOCH]
+            let _ = lifecycle_retire_fence(mut ctrl, ep, devs[idx], serials[idx])
+        } else {
+            let _ = lifecycle_device_lost(mut ctrl, 0u32)
+        }
+        assert ctrl[CTRL_IN_FLIGHT] <= RING_SLOTS
+        assert ctrl[CTRL_ACTIVE_SLOT] < RING_SLOTS
+    }
+}

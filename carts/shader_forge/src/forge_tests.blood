@@ -1,0 +1,180 @@
+namespace cart_forge
+
+priv fn contains_sub(buf: [u8], len: u32, needle: str) -> bool {
+    let nb: [u8] = needle
+    let nlen: u64 = nb.len()
+    let blen: u64 = len.to_u64()
+    if nlen == 0 { return true }
+    if nlen > blen || blen > buf.len() { return false }
+    let limit: u64 = blen - nlen
+    for i in 0..=limit {
+        let ok: bool = true
+        for j in 0..nlen {
+            if buf[i + j] != nb[j] {
+                ok = false
+                break
+            }
+        }
+        if ok { return true }
+    }
+    false
+}
+
+priv fn starts_with(buf: [u8], len: u32, prefix: str) -> bool {
+    let pb: [u8] = prefix
+    let plen: u64 = pb.len()
+    if plen > len.to_u64() || plen > buf.len() { return false }
+    for i in 0..plen {
+        if buf[i] != pb[i] { return false }
+    }
+    true
+}
+
+test "shader_forge descriptor reports ABI v3 custom shader capabilities and metadata" {
+    let desc: [u32; 16] = [0u32; 16]
+    let dlen: u32 = cart_desc(mut desc)
+    assert dlen == 16u32
+    assert desc[0] == gw_abi.ABI_MAGIC
+    assert desc[1] == 3u32
+    assert desc[2] == CART_ID
+    assert desc[3] == gw_abi.CART_KIND_CUSTOM_SHADER
+    let want_caps: u32 = gw_abi.CAP_GPU_COMPUTE | gw_abi.CAP_CPU_FALLBACK | gw_abi.CAP_INTERACTIVE_DRAG | gw_abi.CAP_CUSTOM_SHADER | gw_abi.CAP_SEMANTIC_TREE
+    assert desc[4] == want_caps
+    assert desc[14] > 0u32 && desc[14] <= 512u32
+
+    let meta: [u8; 512] = [0u8; 512]
+    let mlen: u32 = cart_meta_json(mut meta)
+    assert mlen == desc[14]
+    assert contains_sub(meta, mlen, "\"id\":\"shader_forge\"")
+    assert contains_sub(meta, mlen, "Hyperbolic Crystal")
+    assert contains_sub(meta, mlen, "Voxel Cathedral")
+    assert contains_sub(meta, mlen, "Plasma Vortex")
+}
+
+test "cart_shader_wgsl enforces contract and contains valid WGSL entry points" {
+    let empty: [u8; 0] = []
+    let wlen: u32 = cart_shader_wgsl(gw_abi.PIPE_RENDER_CUSTOM_FS, mut empty)
+    assert wlen > 500u32 && wlen <= 4096u32
+    assert cart_shader_wgsl(99u32, mut empty) == 0u32
+
+    let small: [u8; 16] = [0u8; 16]
+    assert cart_shader_wgsl(gw_abi.PIPE_RENDER_CUSTOM_FS, mut small) == 0u32
+
+    let buf: [u8; 4096] = [0u8; 4096]
+    let copied: u32 = cart_shader_wgsl(gw_abi.PIPE_RENDER_CUSTOM_FS, mut buf)
+    assert copied == wlen
+    assert contains_sub(buf, copied, "@vertex")
+    assert contains_sub(buf, copied, "@fragment")
+    assert contains_sub(buf, copied, "vs_main")
+    assert contains_sub(buf, copied, "fs_main")
+    assert contains_sub(buf, copied, "FrameUniforms")
+    assert contains_sub(buf, copied, "array<vec4f>")
+}
+
+test "cart_shader_glsl starts with #version 300 es at byte 0 and declares uniforms" {
+    let empty: [u8; 0] = []
+    let glen: u32 = cart_shader_glsl(gw_abi.PIPE_RENDER_CUSTOM_FS, mut empty)
+    assert glen > 500u32 && glen <= 4096u32
+    assert cart_shader_glsl(30u32, mut empty) == 0u32
+
+    let small: [u8; 16] = [0u8; 16]
+    assert cart_shader_glsl(gw_abi.PIPE_RENDER_CUSTOM_FS, mut small) == 0u32
+
+    let buf: [u8; 4096] = [0u8; 4096]
+    let copied: u32 = cart_shader_glsl(gw_abi.PIPE_RENDER_CUSTOM_FS, mut buf)
+    assert copied == glen
+    assert starts_with(buf, copied, "#version 300 es")
+    assert contains_sub(buf, copied, "uMeta[6]")
+    assert contains_sub(buf, copied, "uScene[16]")
+    assert contains_sub(buf, copied, "outColor")
+    assert contains_sub(buf, copied, "uniform float uAspect;")
+}
+
+test "plan_frame_with_sink passes StrictCheck and emits PIPE_RENDER_CUSTOM_FS" {
+    let ctrl: [u32; 64] = [0u32; 64]
+    let cmd: [u32; 256] = [0u32; 256]
+    let st: [f32; 64] = [0.0; 64]
+    let aux: [f32; 64] = [0.0; 64]
+    let uni: [f32; 24] = [0.0; 24]
+    assert cart_init(mut ctrl, mut st, mut aux, mut uni, 48u32, 7u32, 1u32) == 48u32
+
+    provide { gw_abi.GpuSink.CmdStream, gw_abi.GpuSink.StrictCheck } {
+        let cc: u32 = plan_frame_with_sink(
+            mut ctrl, mut cmd, mut st, mut aux, mut uni,
+            48u32, 0.016, 1.6, 0.1, -0.1, 0u32, 1u32, 0.65, 0.85, 0u32, 1u32,
+        )
+        assert cc == 7u32
+        assert cmd[0] == gw_abi.CMD_MAGIC
+        assert cmd[2] == cc
+        assert cmd[3] == gw_abi.UNIFORM_BYTES + AUX_BYTES
+
+        let found_draw: bool = false
+        for i in 0..cc.to_u64() {
+            let b: u64 = gw_abi.CMD_HDR_LEN + i * gw_abi.CMD_STRIDE
+            if cmd[b] == gw_abi.CMD_DRAW_FULLSCREEN {
+                assert cmd[b + 1] == gw_abi.PIPE_RENDER_CUSTOM_FS
+                assert cmd[b + 3] == 3u32
+                assert cmd[b + 4] == 1u32
+                assert cmd[b + 5] == 0u32
+                assert cmd[b + 7] == 48u32
+                found_draw = true
+            }
+        }
+        assert found_draw
+    }
+}
+
+test "semantic_json_with_sink passes StrictSemantic and latches overflow to 0" {
+    let ctrl: [u32; 64] = [0u32; 64]
+    let cmd: [u32; 256] = [0u32; 256]
+    let st: [f32; 64] = [0.0; 64]
+    let aux: [f32; 64] = [0.0; 64]
+    let uni: [f32; 24] = [0.0; 24]
+    assert cart_init(mut ctrl, mut st, mut aux, mut uni, 48u32, 9u32, 0u32) == 48u32
+    let _ = cart_plan_frame(mut ctrl, mut cmd, mut st, mut aux, mut uni, 48u32, 0.016, 1.5, 0.0, 0.0, 0u32, 2u32, 0.9, 1.2, 1u32, 0u32)
+
+    let out: [u8; 512] = [0u8; 512]
+    provide { gw_abi.SceneSink.JsonWriter, gw_abi.SceneSink.StrictSemantic } {
+        let n: u32 = semantic_json_with_sink(ctrl, st, aux, uni, mut out)
+        assert n > 20u32
+        assert out[0] == 123u8
+        assert out[(n - 1u32).to_u64()] == 125u8
+        assert contains_sub(out, n, "\"cartridge\":\"shader_forge\"")
+        assert contains_sub(out, n, "\"kind\":5")
+        assert contains_sub(out, n, "\"mode\":\"Plasma Vortex\"")
+        assert contains_sub(out, n, "\"state_hash\":\"0x")
+        assert contains_sub(out, n, "\"attractors\":8")
+    }
+
+    let tiny: [u8; 16] = [0u8; 16]
+    assert cart_semantic_json(ctrl, st, aux, uni, mut tiny) == 0u32
+}
+
+test "simulation is deterministic and Pulse raises shock amplitude" {
+    let ctrl_a: [u32; 64] = [0u32; 64]
+    let cmd_a: [u32; 256] = [0u32; 256]
+    let st_a: [f32; 64] = [0.0; 64]
+    let aux_a: [f32; 64] = [0.0; 64]
+    let uni_a: [f32; 24] = [0.0; 24]
+
+    let ctrl_b: [u32; 64] = [0u32; 64]
+    let cmd_b: [u32; 256] = [0u32; 256]
+    let st_b: [f32; 64] = [0.0; 64]
+    let aux_b: [f32; 64] = [0.0; 64]
+    let uni_b: [f32; 24] = [0.0; 24]
+
+    assert cart_init(mut ctrl_a, mut st_a, mut aux_a, mut uni_a, 48u32, 42u32, 0u32) == 48u32
+    assert cart_init(mut ctrl_b, mut st_b, mut aux_b, mut uni_b, 48u32, 42u32, 0u32) == 48u32
+
+    for _ in 0..3 {
+        assert cart_plan_frame(mut ctrl_a, mut cmd_a, mut st_a, mut aux_a, mut uni_a, 48u32, 0.016, 1.6, 0.2, -0.1, 0u32, 0u32, 0.65, 0.85, 0u32, 0u32) > 0u32
+        assert cart_plan_frame(mut ctrl_b, mut cmd_b, mut st_b, mut aux_b, mut uni_b, 48u32, 0.016, 1.6, 0.2, -0.1, 0u32, 0u32, 0.65, 0.85, 0u32, 0u32) > 0u32
+    }
+    assert std.f32.to_bits(uni_a[11]) == std.f32.to_bits(uni_b[11])
+    assert std.f32.to_bits(uni_a[12]) == std.f32.to_bits(uni_b[12])
+
+    let before: f32 = st_a[ST_SHOCK_AMP]
+    assert cart_action(mut ctrl_a, mut st_a, 48u32, 0.3, -0.2, 2.2, 1.0, 0u32) == NUM_NODES.to_u32()
+    assert st_a[ST_SHOCK_AMP] > before
+    assert root(ROOT_MAGIC) == ROOT_MAGIC
+}

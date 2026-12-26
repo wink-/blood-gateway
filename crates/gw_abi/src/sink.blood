@@ -1,0 +1,98 @@
+// Blood Voyage service/layer abstraction for GPU command emission.
+// Production WASM provides `GpuSink.CmdStream` (zero-alloc direct encoder).
+// Tests wrap it with `GpuSink.StrictCheck` to validate command-stream invariants.
+namespace gw_abi
+
+pub service GpuSink default GpuSink.CmdStream {
+    fn emit(
+        mut cmd: [u32],
+        count: u32,
+        op: CmdOp,
+        a: u32,
+        b: u32,
+        c: u32,
+        d: u32,
+        e: u32,
+        f: u32,
+        g: u32,
+    ) -> u32;
+
+    fn finish(
+        mut cmd: [u32],
+        cmd_count: u32,
+        upload_bytes: u32,
+        slot: RingSlot,
+        serial: u32,
+        in_flight: u32,
+        compute_passes: u32,
+    );
+}
+
+pub layer GpuSink.CmdStream: GpuSink {
+    fn emit(
+        mut cmd: [u32],
+        count: u32,
+        op: CmdOp,
+        a: u32,
+        b: u32,
+        c: u32,
+        d: u32,
+        e: u32,
+        f: u32,
+        g: u32,
+    ) -> u32 {
+        cmd_push_raw(mut cmd, count, op, a, b, c, d, e, f, g)
+    }
+
+    fn finish(
+        mut cmd: [u32],
+        cmd_count: u32,
+        upload_bytes: u32,
+        slot: RingSlot,
+        serial: u32,
+        in_flight: u32,
+        compute_passes: u32,
+    ) {
+        cmd_write_header_raw(mut cmd, cmd_count, upload_bytes, slot, serial, in_flight, compute_passes)
+    }
+}
+
+pub layer GpuSink.StrictCheck: GpuSink needs { GpuSink } {
+    fn emit(
+        mut cmd: [u32],
+        count: u32,
+        op: CmdOp,
+        a: u32,
+        b: u32,
+        c: u32,
+        d: u32,
+        e: u32,
+        f: u32,
+        g: u32,
+    ) -> u32 {
+        assert count < CMD_MAX_CMDS
+        if count == 0u32 {
+            assert op == CMD_BEGIN_FRAME
+        } else {
+            assert op != CMD_BEGIN_FRAME
+        }
+        GpuSink.emit(mut cmd, count, op, a, b, c, d, e, f, g)
+    }
+
+    fn finish(
+        mut cmd: [u32],
+        cmd_count: u32,
+        upload_bytes: u32,
+        slot: RingSlot,
+        serial: u32,
+        in_flight: u32,
+        compute_passes: u32,
+    ) {
+        assert cmd_count > 0u32 && cmd_count <= CMD_MAX_CMDS
+        assert serial > 0u32
+        assert in_flight <= RING_SLOTS
+        let last_op_idx: u64 = CMD_HDR_LEN + (cmd_count - 1u32).to_u64() * CMD_STRIDE
+        assert cmd[last_op_idx] == CMD_SUBMIT_FENCE
+        GpuSink.finish(mut cmd, cmd_count, upload_bytes, slot, serial, in_flight, compute_passes)
+    }
+}

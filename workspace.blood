@@ -1,0 +1,10 @@
+Workspace {
+    members: [
+        "crates/gw_abi",
+        "carts/particles",
+        "carts/sdf_raymarch",
+        "carts/wave_mesh",
+        "carts/cad_kinematics",
+        "carts/shader_forge",
+    ]
+}

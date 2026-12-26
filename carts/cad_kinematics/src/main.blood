@@ -1,0 +1,1562 @@
+// Cartridge 4: CAD Motion Lab (Gateway v3 ABI)
+// Ports integer-progress folding-leaf kinematics from `wink-/engine-pattern`
+// (`PROGRESS_MAX = 27000`, exact 50/100/200 steps, synthetic conflict [9720, 17280])
+// alongside linked slide-and-hinge and planer flip-table assemblies inspired by `wink-/cad-workshop`.
+// ABI v3 adds dynamic `cad-workshop` JSON joint-tree execution (`cart_load_assembly`),
+// exact 2D XZ SAT + Y overlap clash detection, loop-closure constraints, a 101-bit conflict bitmask,
+// Patch Bus contact telemetry (`aux[192..207]`), and `cart_semantic_json` via `gw_abi.SceneSink`.
+namespace cart_cad
+
+pub type ProgressInt = u32 where self <= 27000u32
+
+const CART_ID: u32 = 4u32
+const PROGRESS_MAX: u32 = 27000u32
+const SWEEP_SAMPLES: u32 = 101u32
+const SWEEP_STEP: u32 = 270u32
+const CONFLICT_LO: u32 = 9720u32
+const CONFLICT_HI: u32 = 17280u32
+
+const STATE_LEN: u64 = 384
+const MAX_BOXES: u64 = 16
+const BOX_STRIDE: u64 = 12
+const AUX_LEN: u64 = 256
+const MM_TO_SCENE: f32 = 0.01
+const DEG_TO_RAD: f32 = 0.01745329252
+const ROOT_MAGIC: u32 = 0x4341_4433u32
+
+// Dynamic assembly descriptor constants (`state[32..383]`, max 334 floats <= 352).
+const ASM_MAGIC: f32 = 3001.0
+const ASM_HDR_LEN: u64 = 8
+const ASM_MAX_JOINTS: u64 = 16
+const ASM_MAX_PARTS: u64 = 15
+const ASM_MAX_CONSTRAINTS: u64 = 8
+const ASM_JOINT_STRIDE: u64 = 8
+const ASM_PART_STRIDE: u64 = 10
+const ASM_CONSTRAINT_STRIDE: u64 = 6
+const ST_DESC_BASE: u64 = 32
+const ST_DESC_CAP: u64 = 352
+const CAD_CONTACT_EPS_MM: f32 = 0.001
+
+// State float offsets (`state[0..31]`).
+const ST_PROGRESS: u64 = 0
+const ST_DIR: u64 = 1
+const ST_YAW: u64 = 2
+const ST_PITCH: u64 = 3
+const ST_YAW_VEL: u64 = 4
+const ST_PITCH_VEL: u64 = 5
+const ST_CAM_DIST: u64 = 6
+const ST_PREV_PDOWN: u64 = 7
+const ST_PREV_PX: u64 = 8
+const ST_PREV_PY: u64 = 9
+const ST_SNAP_FLASH: u64 = 10
+const ST_CUSTOM_ACTIVE: u64 = 11
+const ST_J_COUNT: u64 = 12
+const ST_P_COUNT: u64 = 13
+const ST_C_COUNT: u64 = 14
+const ST_BASE_FLOOR: u64 = 15
+const ST_LAST_LIVE_CLR: u64 = 16
+const ST_LAST_MIN_CLR: u64 = 17
+const ST_LAST_CONFLICTS: u64 = 18
+const ST_LAST_FIRST: u64 = 19
+const ST_LAST_CONTACT_ACT: u64 = 20
+const ST_LAST_CX: u64 = 21
+const ST_LAST_CY: u64 = 22
+const ST_LAST_CZ: u64 = 23
+const ST_LAST_PEN: u64 = 24
+const ST_LAST_CERR: u64 = 25
+const ST_LAST_WORST_PART: u64 = 26
+
+// Patch Bus + Sweep Telemetry block (`aux[192..207]`, never uploaded to GPU BUF_SCENE_AUX).
+const AUX_CONTACT_ACTIVE: u64 = 192
+const AUX_CONTACT_X: u64 = 193
+const AUX_CONTACT_Y: u64 = 194
+const AUX_CONTACT_Z: u64 = 195
+const AUX_PENETRATION_MM: u64 = 196
+const AUX_LIVE_CLR_MM: u64 = 197
+const AUX_CONSTRAINT_ERR_MM: u64 = 198
+const AUX_CUSTOM_ACTIVE: u64 = 199
+const AUX_MASK_BASE: u64 = 200
+const AUX_JOINT_COUNT: u64 = 204
+const AUX_PART_COUNT: u64 = 205
+const AUX_CONSTRAINT_COUNT: u64 = 206
+const AUX_WORST_PART_ID: u64 = 207
+
+const META_JSON: str = "{\"id\":\"cad_kinematics\",\"name\":\"CAD Motion Lab\",\"tagline\":\"Blood integer-progress 3D kinematics, SAT clash, 101-bit sweep & JSON joint-tree solver\",\"modes\":[\"Folding Leaf (100mm)\",\"Slide & Hinge\",\"Planer Flip Table\"],\"unitLabel\":\"Step (u/t)\",\"unitMinGpu\":0,\"unitStepGpu\":50,\"unitMinCpu\":0,\"unitStepCpu\":50,\"p0\":{\"label\":\"Travel\",\"min\":0,\"max\":1,\"step\":0.01,\"def\":0.45},\"p1\":{\"label\":\"Floor mm\",\"min\":-20,\"max\":20,\"step\":1,\"def\":0},\"action\":\"Snap Worst\"}"
+
+@derive(Copy)
+struct EvalPose {
+    live_clr: f32,
+    is_bad: bool,
+    pen_mm: f32,
+    cerr_mm: f32,
+    cx_scene: f32,
+    cy_scene: f32,
+    cz_scene: f32,
+    worst_part: f32,
+    angle_deg: f32,
+}
+
+@derive(Copy)
+struct SweepResult {
+    min_clr: f32,
+    conflicts: u32,
+    first_conflict: u32,
+    worst_sample: u32,
+    mask0: u32,
+    mask1: u32,
+    mask2: u32,
+    mask3: u32,
+}
+
+priv fn clamp_step_rate(raw: u32) -> u32 {
+    if raw > 200u32 { 200u32 } else { raw }
+}
+
+priv fn clamp_progress(raw: u32) -> ProgressInt {
+    if raw <= PROGRESS_MAX { raw } else { PROGRESS_MAX }
+}
+
+priv fn buffers_ok(ctrl: [u32], state: [f32], aux: [f32], uniforms: [f32]) -> bool {
+    ctrl.len() >= gw_abi.CTRL_LEN && state.len() >= STATE_LEN && aux.len() >= AUX_LEN && uniforms.len() >= gw_abi.UNIFORM_LEN
+}
+
+priv fn is_exact_int_in(v: f32, lo: i32, hi: i32) -> bool {
+    if !std.f32.is_finite(v) { return false }
+    if v < lo.to_f32() || v > hi.to_f32() { return false }
+    let iv: i32 = v.to_i32()
+    iv.to_f32() == v && iv >= lo && iv <= hi
+}
+
+priv fn set_mask_bit(
+    m0: u32,
+    m1: u32,
+    m2: u32,
+    m3: u32,
+    s: u32,
+) -> (u32, u32, u32, u32) {
+    let word: u32 = s >> 5u32
+    let bit: u32 = 1u32 << (s & 31u32)
+    if word == 0u32 {
+        (m0 | bit, m1, m2, m3)
+    } else if word == 1u32 {
+        (m0, m1 | bit, m2, m3)
+    } else if word == 2u32 {
+        (m0, m1, m2 | bit, m3)
+    } else {
+        (m0, m1, m2, m3 | bit)
+    }
+}
+
+priv fn max_f32(a: f32, b: f32) -> f32 {
+    if a >= b { a } else { b }
+}
+
+priv fn min_f32(a: f32, b: f32) -> f32 {
+    if a <= b { a } else { b }
+}
+
+// ============================================================================
+// Built-in 3 mechanisms (exact Gateway v2 parity + contact points & bitmask)
+// ============================================================================
+
+priv fn eval_clearance_mm(mode: u32, progress: ProgressInt, floor_mm: f32) -> (f32, bool) {
+    let t: f32 = progress.to_f32() / PROGRESS_MAX.to_f32()
+    if mode == 0u32 {
+        // Folding Leaf (100mm): exact [9720, 17280] synthetic conflict + floor corner check.
+        let angle_rad: f32 = t * 90.0 * DEG_TO_RAD
+        let ca: f32 = std.f32.cos(angle_rad)
+        let sa: f32 = std.f32.sin(angle_rad)
+        let cy: f32 = 50.0 * sa
+        let lowest_y: f32 = cy - (50.0 * std.f32.abs(sa) + 4.0 * std.f32.abs(ca))
+        let floor_y: f32 = -12.0 + floor_mm
+        let clr: f32 = lowest_y - floor_y
+        let synth: bool = progress.to_u64() >= CONFLICT_LO.to_u64() && progress.to_u64() <= CONFLICT_HI.to_u64()
+        return (clr, synth || clr < 0.0)
+    }
+    if mode == 1u32 {
+        // Slide & Hinge: panel sweeps -10 deg to +90 deg above floor plane at y = floor_mm.
+        let angle_rad: f32 = (-10.0 + t * 100.0) * DEG_TO_RAD
+        let ca: f32 = std.f32.cos(angle_rad)
+        let sa: f32 = std.f32.sin(angle_rad)
+        let cy: f32 = 25.0 + 70.0 * sa
+        let lowest_y: f32 = cy - (70.0 * std.f32.abs(sa) + 5.0 * std.f32.abs(ca))
+        let clr: f32 = lowest_y - floor_mm
+        return (clr, clr < 0.0)
+    }
+    // Planer Flip Table: mounted planer body clears cabinet shelf (-62 mm + floor_mm) flat,
+    // clips diagonally near 135 deg unless floor shelf drops.
+    let angle_rad: f32 = t * 180.0 * DEG_TO_RAD
+    let ca: f32 = std.f32.cos(angle_rad)
+    let sa: f32 = std.f32.sin(angle_rad)
+    let cy: f32 = 25.0 * ca
+    let lowest_y: f32 = cy - (46.0 * std.f32.abs(sa) + 18.0 * std.f32.abs(ca))
+    let shelf_top: f32 = -62.0 + floor_mm
+    let clr: f32 = lowest_y - shelf_top
+    (clr, clr < 0.0)
+}
+
+priv fn builtin_contact_info(
+    mode: u32,
+    progress: ProgressInt,
+    clr_mm: f32,
+    is_bad: bool,
+) -> (f32, f32, f32, f32, f32) {
+    if !is_bad {
+        return (0.0, 0.0, 0.0, 0.0, 0.0)
+    }
+    let t: f32 = progress.to_f32() / PROGRESS_MAX.to_f32()
+    if mode == 0u32 {
+        let angle_rad: f32 = t * 90.0 * DEG_TO_RAD
+        let ca: f32 = std.f32.cos(angle_rad)
+        let sa: f32 = std.f32.sin(angle_rad)
+        let pen: f32 = if clr_mm < 0.0 { 0.0 - clr_mm } else { 0.5 }
+        let wx: f32 = if clr_mm < 0.0 {
+            let lx: f32 = if sa >= 0.0 { -50.0 } else { 50.0 }
+            let ly: f32 = if ca >= 0.0 { -4.0 } else { 4.0 }
+            (-30.0 + 50.0 * ca) + (lx * ca - ly * sa)
+        } else {
+            -30.0 + 100.0 * ca
+        }
+        let wy: f32 = if clr_mm < 0.0 {
+            let lx: f32 = if sa >= 0.0 { -50.0 } else { 50.0 }
+            let ly: f32 = if ca >= 0.0 { -4.0 } else { 4.0 }
+            (50.0 * sa) + (lx * sa + ly * ca)
+        } else {
+            100.0 * sa
+        }
+        return (wx * MM_TO_SCENE, wy * MM_TO_SCENE, 0.0, pen, 3.0)
+    }
+    if mode == 1u32 {
+        let angle_rad: f32 = (-10.0 + t * 100.0) * DEG_TO_RAD
+        let ca: f32 = std.f32.cos(angle_rad)
+        let sa: f32 = std.f32.sin(angle_rad)
+        let hx: f32 = -110.0 + t * 160.0
+        let lx: f32 = if sa >= 0.0 { -70.0 } else { 70.0 }
+        let ly: f32 = if ca >= 0.0 { -5.0 } else { 5.0 }
+        let wx: f32 = (hx + 70.0 * ca) + (lx * ca - ly * sa)
+        let wy: f32 = (25.0 + 70.0 * sa) + (lx * sa + ly * ca)
+        let pen: f32 = if clr_mm < 0.0 { 0.0 - clr_mm } else { 0.5 }
+        return (wx * MM_TO_SCENE, wy * MM_TO_SCENE, 0.0, pen, 4.0)
+    }
+    let angle_rad: f32 = t * 180.0 * DEG_TO_RAD
+    let ca: f32 = std.f32.cos(angle_rad)
+    let sa: f32 = std.f32.sin(angle_rad)
+    let lx: f32 = if sa >= 0.0 { -46.0 } else { 46.0 }
+    let ly: f32 = if ca >= 0.0 { -18.0 } else { 18.0 }
+    let wx: f32 = (-25.0 * sa) + (lx * ca - ly * sa)
+    let wy: f32 = (25.0 * ca) + (lx * sa + ly * ca)
+    let pen: f32 = if clr_mm < 0.0 { 0.0 - clr_mm } else { 0.5 }
+    (wx * MM_TO_SCENE, wy * MM_TO_SCENE, 0.0, pen, 6.0)
+}
+
+priv fn run_sweep(mode: u32, floor_mm: f32) -> SweepResult {
+    let min_clr: f32 = 9999.0
+    let worst_sample: u32 = 0u32
+    let conflicts: u32 = 0u32
+    let first_conflict: u32 = 65535u32
+    let m0: u32 = 0u32
+    let m1: u32 = 0u32
+    let m2: u32 = 0u32
+    let m3: u32 = 0u32
+
+    for s in 0..SWEEP_SAMPLES.to_u64() {
+        let su: u32 = s.to_u32()
+        let p: ProgressInt = clamp_progress(su * SWEEP_STEP)
+        let res = eval_clearance_mm(mode, p, floor_mm)
+        let clr: f32 = res.0
+        let bad: bool = res.1
+        if clr < min_clr {
+            min_clr = clr
+            worst_sample = su
+        }
+        if bad {
+            conflicts += 1u32
+            if first_conflict == 65535u32 {
+                first_conflict = su
+            }
+            let next_mask = set_mask_bit(m0, m1, m2, m3, su)
+            m0 = next_mask.0
+            m1 = next_mask.1
+            m2 = next_mask.2
+            m3 = next_mask.3
+        }
+    }
+    SweepResult {
+        min_clr: min_clr,
+        conflicts: conflicts,
+        first_conflict: first_conflict,
+        worst_sample: worst_sample,
+        mask0: m0,
+        mask1: m1,
+        mask2: m2,
+        mask3: m3,
+    }
+}
+
+priv fn mat_for_clearance(clr_mm: f32, is_conflict: bool) -> f32 {
+    if is_conflict {
+        4.0
+    } else if clr_mm < 5.0 {
+        3.0
+    } else {
+        1.0
+    }
+}
+
+priv fn write_box(
+    mut aux: [f32],
+    idx: u32,
+    cx_mm: f32,
+    cy_mm: f32,
+    cz_mm: f32,
+    rot_z: f32,
+    sx_mm: f32,
+    sy_mm: f32,
+    sz_mm: f32,
+    mat_code: f32,
+    rot_x: f32,
+    rot_y: f32,
+    clr_mm: f32,
+    part_id: f32,
+) -> u32 {
+    let i: u64 = idx.to_u64()
+    if i >= MAX_BOXES { return idx }
+    let b: u64 = i * BOX_STRIDE
+    aux[b] = gw_abi.safe_f32(cx_mm * MM_TO_SCENE, 0.0)
+    aux[b + 1] = gw_abi.safe_f32(cy_mm * MM_TO_SCENE, 0.0)
+    aux[b + 2] = gw_abi.safe_f32(cz_mm * MM_TO_SCENE, 0.0)
+    aux[b + 3] = gw_abi.safe_f32(rot_z, 0.0)
+    aux[b + 4] = gw_abi.safe_f32(sx_mm * MM_TO_SCENE, 0.1)
+    aux[b + 5] = gw_abi.safe_f32(sy_mm * MM_TO_SCENE, 0.1)
+    aux[b + 6] = gw_abi.safe_f32(sz_mm * MM_TO_SCENE, 0.1)
+    aux[b + 7] = mat_code
+    aux[b + 8] = gw_abi.safe_f32(rot_x, 0.0)
+    aux[b + 9] = gw_abi.safe_f32(rot_y, 0.0)
+    aux[b + 10] = gw_abi.safe_f32(clr_mm, 0.0)
+    aux[b + 11] = part_id
+    idx + 1u32
+}
+
+priv fn build_mechanism(
+    mut aux: [f32],
+    mode: u32,
+    progress: ProgressInt,
+    floor_mm: f32,
+) -> (u32, EvalPose, u32, u32) {
+    let t: f32 = progress.to_f32() / PROGRESS_MAX.to_f32()
+    let eval = eval_clearance_mm(mode, progress, floor_mm)
+    let clr_mm: f32 = eval.0
+    let is_bad: bool = eval.1
+    let active_mat: f32 = mat_for_clearance(clr_mm, is_bad)
+    let contact = builtin_contact_info(mode, progress, clr_mm, is_bad)
+    let n: u32 = 0u32
+
+    if mode == 0u32 {
+        let angle_deg: f32 = t * 90.0
+        let angle_rad: f32 = angle_deg * DEG_TO_RAD
+        let ca: f32 = std.f32.cos(angle_rad)
+        let sa: f32 = std.f32.sin(angle_rad)
+        // Shift assembly X by -30 mm so pivot + leaf sit near world origin.
+        n = write_box(mut aux, n, 10.0, -15.0 + floor_mm, 0.0, 0.0, 320.0, 6.0, 180.0, 0.0, 0.0, 0.0, 99.0, 0.0)
+        n = write_box(mut aux, n, 30.0, -6.0, 0.0, 0.0, 120.0, 12.0, 80.0, 5.0, 0.0, 0.0, 99.0, 1.0)
+        n = write_box(mut aux, n, -30.0, 0.0, 0.0, angle_rad, 10.0, 10.0, 86.0, 2.0, 0.0, 0.0, 99.0, 2.0)
+        n = write_box(mut aux, n, -30.0 + 50.0 * ca, 50.0 * sa, 0.0, angle_rad, 100.0, 8.0, 80.0, active_mat, 0.0, 0.0, clr_mm, 3.0)
+        // Reference stop marker at tip X=100mm (world +70mm).
+        let mark_mat: f32 = if is_bad { 4.0 } else { 2.0 }
+        n = write_box(mut aux, n, 70.0, -9.0 + floor_mm, 0.0, 0.0, 6.0, 6.0, 86.0, mark_mat, 0.0, 0.0, clr_mm, 4.0)
+        let ep: EvalPose = EvalPose {
+            live_clr: clr_mm,
+            is_bad: is_bad,
+            pen_mm: contact.3,
+            cerr_mm: 0.0,
+            cx_scene: contact.0,
+            cy_scene: contact.1,
+            cz_scene: contact.2,
+            worst_part: contact.4,
+            angle_deg: angle_deg,
+        }
+        return (n, ep, 1u32, 0u32)
+    }
+
+    if mode == 1u32 {
+        let angle_deg: f32 = -10.0 + t * 100.0
+        let angle_rad: f32 = angle_deg * DEG_TO_RAD
+        let ca: f32 = std.f32.cos(angle_rad)
+        let sa: f32 = std.f32.sin(angle_rad)
+        let hx: f32 = -110.0 + t * 160.0
+        n = write_box(mut aux, n, 0.0, -3.0 + floor_mm, 0.0, 0.0, 340.0, 6.0, 160.0, 0.0, 0.0, 0.0, 99.0, 0.0)
+        n = write_box(mut aux, n, 0.0, 5.0, 0.0, 0.0, 280.0, 10.0, 68.0, 5.0, 0.0, 0.0, 99.0, 1.0)
+        n = write_box(mut aux, n, hx + 46.0, 16.0, 0.0, 0.0, 92.0, 18.0, 58.0, 5.0, 0.0, 0.0, 99.0, 2.0)
+        n = write_box(mut aux, n, hx, 25.0, 0.0, angle_rad, 10.0, 10.0, 50.0, 2.0, 0.0, 0.0, 99.0, 3.0)
+        n = write_box(mut aux, n, hx + 70.0 * ca, 25.0 + 70.0 * sa, 0.0, angle_rad, 140.0, 10.0, 44.0, active_mat, 0.0, 0.0, clr_mm, 4.0)
+        let ep: EvalPose = EvalPose {
+            live_clr: clr_mm,
+            is_bad: is_bad,
+            pen_mm: contact.3,
+            cerr_mm: 0.0,
+            cx_scene: contact.0,
+            cy_scene: contact.1,
+            cz_scene: contact.2,
+            worst_part: contact.4,
+            angle_deg: angle_deg,
+        }
+        return (n, ep, 2u32, 0u32)
+    }
+
+    // Planer Flip Table (0..180 deg flip inside cabinet housing).
+    let angle_deg: f32 = t * 180.0
+    let angle_rad: f32 = angle_deg * DEG_TO_RAD
+    let ca: f32 = std.f32.cos(angle_rad)
+    let sa: f32 = std.f32.sin(angle_rad)
+    let wing_rad: f32 = (1.0 - t) * 45.0 * DEG_TO_RAD
+    // Cabinet frame + lower shelf.
+    n = write_box(mut aux, n, -86.0, -24.0, 0.0, 0.0, 12.0, 128.0, 110.0, 0.0, 0.0, 0.0, 99.0, 0.0)
+    n = write_box(mut aux, n, 86.0, -24.0, 0.0, 0.0, 12.0, 128.0, 110.0, 0.0, 0.0, 0.0, 99.0, 1.0)
+    let shelf_mat: f32 = if is_bad { 4.0 } else { 0.0 }
+    n = write_box(mut aux, n, 0.0, -68.0 + floor_mm, 0.0, 0.0, 160.0, 12.0, 106.0, shelf_mat, 0.0, 0.0, clr_mm, 2.0)
+    n = write_box(mut aux, n, 0.0, -45.0, -48.0, 0.0, 160.0, 28.0, 12.0, 0.0, 0.0, 0.0, 99.0, 3.0)
+    // Trunnion axle.
+    n = write_box(mut aux, n, 0.0, 0.0, 0.0, angle_rad, 192.0, 10.0, 10.0, 2.0, 0.0, 0.0, 99.0, 4.0)
+    // Rotating flip deck.
+    n = write_box(mut aux, n, 0.0, 0.0, 0.0, angle_rad, 140.0, 14.0, 90.0, 5.0, 0.0, 0.0, 99.0, 5.0)
+    // Mounted planer body (local offset +25 mm Y from deck).
+    n = write_box(mut aux, n, -25.0 * sa, 25.0 * ca, 0.0, angle_rad, 92.0, 36.0, 66.0, active_mat, 0.0, 0.0, clr_mm, 6.0)
+    // Hinged outfeed wing on +X edge of deck.
+    let wx: f32 = 70.0 * ca + 26.0 * std.f32.cos(angle_rad + wing_rad)
+    let wy: f32 = 70.0 * sa + 26.0 * std.f32.sin(angle_rad + wing_rad)
+    n = write_box(mut aux, n, wx, wy, 0.0, angle_rad + wing_rad, 52.0, 10.0, 82.0, 2.0, 0.0, 0.0, 99.0, 7.0)
+    let ep: EvalPose = EvalPose {
+        live_clr: clr_mm,
+        is_bad: is_bad,
+        pen_mm: contact.3,
+        cerr_mm: 0.0,
+        cx_scene: contact.0,
+        cy_scene: contact.1,
+        cz_scene: contact.2,
+        worst_part: contact.4,
+        angle_deg: angle_deg,
+    }
+    (n, ep, 2u32, 0u32)
+}
+
+// ============================================================================
+// Dynamic `cad-workshop` JSON joint-tree evaluator + 2D XZ SAT + constraints
+// ============================================================================
+
+priv fn apply_joint_pt(
+    ox: f32,
+    oy: f32,
+    oz: f32,
+    th: f32,
+    qx: f32,
+    qy: f32,
+    qz: f32,
+) -> (f32, f32, f32) {
+    let ct: f32 = std.f32.cos(th)
+    let st: f32 = std.f32.sin(th)
+    (ox + qx * ct - qz * st, oy + qy, oz + qx * st + qz * ct)
+}
+
+/// Evaluates all joints at normalized `t in [0, 1]`.
+/// Each joint transform `(ox, oy, oz, th)` maps world-rest CAD Z-up point `q`
+/// to `T(q) = (ox, oy, oz) + R_y(th) * q` where positive `th` rotates +X toward +Z.
+priv fn eval_joints_at(
+    state: [f32],
+    j_count: u64,
+    t: f32,
+    mut j_ox: [f32],
+    mut j_oy: [f32],
+    mut j_oz: [f32],
+    mut j_th: [f32],
+) -> f32 {
+    let angle_deg: f32 = t * 100.0
+    let have_angle: bool = false
+    for j in 0..j_count {
+        let b: u64 = ST_DESC_BASE + ASM_HDR_LEN + j * ASM_JOINT_STRIDE
+        let jtype: i32 = state[b].to_i32()
+        let parent: i32 = state[b + 1].to_i32()
+        let p0: f32 = state[b + 2]
+        let p1: f32 = state[b + 3]
+        let p2: f32 = state[b + 4]
+        let p3: f32 = state[b + 5]
+        let p4: f32 = state[b + 6]
+        let p5: f32 = state[b + 7]
+
+        let pox: f32 = 0.0
+        let poy: f32 = 0.0
+        let poz: f32 = 0.0
+        let pth: f32 = 0.0
+        if parent >= 0i32 && parent.to_u64() < j {
+            let pi: u64 = parent.to_u64()
+            pox = j_ox[pi]
+            poy = j_oy[pi]
+            poz = j_oz[pi]
+            pth = j_th[pi]
+        }
+
+        if jtype == 1i32 {
+            // Slider: translate by t * (p0, p1, p2) in parent frame.
+            let cp: f32 = std.f32.cos(pth)
+            let sp: f32 = std.f32.sin(pth)
+            let lx: f32 = t * p0
+            let ly: f32 = t * p1
+            let lz: f32 = t * p2
+            j_ox[j] = pox + (lx * cp - lz * sp)
+            j_oy[j] = poy + ly
+            j_oz[j] = poz + (lx * sp + lz * cp)
+            j_th[j] = pth
+        } else if jtype == 2i32 {
+            // Hinge: rotate around parent-transformed pivot (p0, p1, p2).
+            let deg: f32 = p4 + t * p3
+            if !have_angle {
+                angle_deg = deg
+                have_angle = true
+            }
+            let delta: f32 = deg * DEG_TO_RAD
+            let cd: f32 = std.f32.cos(delta)
+            let sd: f32 = std.f32.sin(delta)
+            let wp = apply_joint_pt(pox, poy, poz, pth, p0, p1, p2)
+            let dx: f32 = pox - wp.0
+            let dz: f32 = poz - wp.2
+            j_ox[j] = wp.0 + (dx * cd - dz * sd)
+            j_oy[j] = poy
+            j_oz[j] = wp.2 + (dx * sd + dz * cd)
+            j_th[j] = pth + delta
+        } else if jtype == 3i32 {
+            // Parallel link: translate parent origin by (R_y(delta) - I) * (world_fol - world_piv),
+            // preserving parent orientation.
+            let deg: f32 = t * p3
+            if !have_angle {
+                angle_deg = deg
+                have_angle = true
+            }
+            let delta: f32 = deg * DEG_TO_RAD
+            let cd: f32 = std.f32.cos(delta)
+            let sd: f32 = std.f32.sin(delta)
+            let wp = apply_joint_pt(pox, poy, poz, pth, p0, p1, p2)
+            let wf = apply_joint_pt(pox, poy, poz, pth, p4, p1, p5)
+            let dx: f32 = wf.0 - wp.0
+            let dz: f32 = wf.2 - wp.2
+            let disp_x: f32 = (dx * cd - dz * sd) - dx
+            let disp_z: f32 = (dx * sd + dz * cd) - dz
+            j_ox[j] = pox + disp_x
+            j_oy[j] = poy
+            j_oz[j] = poz + disp_z
+            j_th[j] = pth
+        } else {
+            // Fixed (jtype == 0) inherits parent transform directly.
+            j_ox[j] = pox
+            j_oy[j] = poy
+            j_oz[j] = poz
+            j_th[j] = pth
+        }
+    }
+    angle_deg
+}
+
+/// Exact 2D XZ Separating Axis Theorem + Y interval overlap for two CAD Z-up boxes.
+/// Returns signed separation in mm (`< 0` when strictly overlapping on Y and all 4 XZ axes).
+priv fn sat_box_clearance_mm(
+    ax: f32,
+    ay: f32,
+    az: f32,
+    ahx: f32,
+    ahy: f32,
+    ahz: f32,
+    ath: f32,
+    bx: f32,
+    by: f32,
+    bz: f32,
+    bhx: f32,
+    bhy: f32,
+    bhz: f32,
+    bth: f32,
+) -> f32 {
+    let y_ov: f32 = min_f32(ay + ahy, by + bhy) - max_f32(ay - ahy, by - bhy)
+    let max_sep: f32 = 0.0 - y_ov
+
+    let aux: f32 = std.f32.cos(ath)
+    let auz: f32 = std.f32.sin(ath)
+    let avx: f32 = 0.0 - auz
+    let avz: f32 = aux
+
+    let bux: f32 = std.f32.cos(bth)
+    let buz: f32 = std.f32.sin(bth)
+    let bvx: f32 = 0.0 - buz
+    let bvz: f32 = bux
+
+    let dx: f32 = bx - ax
+    let dz: f32 = bz - az
+
+    // Axis 0: au
+    let d0: f32 = std.f32.abs(dx * aux + dz * auz)
+    let r0b: f32 = bhx * std.f32.abs(bux * aux + buz * auz) + bhz * std.f32.abs(bvx * aux + bvz * auz)
+    max_sep = max_f32(max_sep, d0 - (ahx + r0b))
+
+    // Axis 1: av
+    let d1: f32 = std.f32.abs(dx * avx + dz * avz)
+    let r1b: f32 = bhx * std.f32.abs(bux * avx + buz * avz) + bhz * std.f32.abs(bvx * avx + bvz * avz)
+    max_sep = max_f32(max_sep, d1 - (ahz + r1b))
+
+    // Axis 2: bu
+    let d2: f32 = std.f32.abs(dx * bux + dz * buz)
+    let r2a: f32 = ahx * std.f32.abs(aux * bux + auz * buz) + ahz * std.f32.abs(avx * bux + avz * buz)
+    max_sep = max_f32(max_sep, d2 - (r2a + bhx))
+
+    // Axis 3: bv
+    let d3: f32 = std.f32.abs(dx * bvx + dz * bvz)
+    let r3a: f32 = ahx * std.f32.abs(aux * bvx + auz * bvz) + ahz * std.f32.abs(avx * bvx + avz * bvz)
+    max_sep = max_f32(max_sep, d3 - (r3a + bhz))
+
+    max_sep
+}
+
+priv fn eval_custom_pose(
+    state: [f32],
+    progress: ProgressInt,
+    floor_mm: f32,
+    mut p_wx: [f32],
+    mut p_wy: [f32],
+    mut p_wz: [f32],
+    mut p_th: [f32],
+    mut p_clr: [f32],
+    mut p_bad: [bool],
+) -> EvalPose {
+    let j_count: u64 = state[ST_J_COUNT].to_i32().to_u64()
+    let p_count: u64 = state[ST_P_COUNT].to_i32().to_u64()
+    let c_count: u64 = state[ST_C_COUNT].to_i32().to_u64()
+    let floor_z: f32 = state[ST_BASE_FLOOR] + floor_mm
+    let t: f32 = progress.to_f32() / PROGRESS_MAX.to_f32()
+
+    let j_ox: [f32; 16] = [0.0; 16]
+    let j_oy: [f32; 16] = [0.0; 16]
+    let j_oz: [f32; 16] = [0.0; 16]
+    let j_th: [f32; 16] = [0.0; 16]
+    let angle_deg: f32 = eval_joints_at(state, j_count, t, mut j_ox, mut j_oy, mut j_oz, mut j_th)
+
+    let p_base: u64 = ST_DESC_BASE + ASM_HDR_LEN + j_count * ASM_JOINT_STRIDE
+    let c_base: u64 = p_base + p_count * ASM_PART_STRIDE
+
+    // Transform all parts into CAD Z-up world coordinates.
+    for p in 0..p_count {
+        let pb: u64 = p_base + p * ASM_PART_STRIDE
+        let j_idx: i32 = state[pb].to_i32()
+        let rcx: f32 = state[pb + 1]
+        let rcy: f32 = state[pb + 2]
+        let rcz: f32 = state[pb + 3]
+        if j_idx >= 0i32 && j_idx.to_u64() < j_count {
+            let ji: u64 = j_idx.to_u64()
+            let ox: f32 = j_ox[ji]
+            let oy: f32 = j_oy[ji]
+            let oz: f32 = j_oz[ji]
+            let th: f32 = j_th[ji]
+            let wp = apply_joint_pt(ox, oy, oz, th, rcx, rcy, rcz)
+            p_wx[p] = wp.0
+            p_wy[p] = wp.1
+            p_wz[p] = wp.2
+            p_th[p] = th
+        } else {
+            p_wx[p] = rcx
+            p_wy[p] = rcy
+            p_wz[p] = rcz
+            p_th[p] = 0.0
+        }
+        p_clr[p] = 9999.0
+        p_bad[p] = false
+    }
+
+    let live_clr: f32 = 9999.0
+    let is_bad: bool = false
+    let pen_mm: f32 = 0.0
+    let cx_cad: f32 = 0.0
+    let cy_cad: f32 = 0.0
+    let cz_cad: f32 = 0.0
+    let have_contact: bool = false
+    let worst_part: f32 = 0.0
+
+    // 1. Floor check for moving parts (joint_idx >= 0 && role != 2).
+    for p in 0..p_count {
+        let pb: u64 = p_base + p * ASM_PART_STRIDE
+        let j_idx: i32 = state[pb].to_i32()
+        let role: i32 = state[pb + 7].to_i32()
+        if j_idx >= 0i32 && role != 2i32 {
+            let hx: f32 = std.f32.abs(state[pb + 4]) * 0.5
+            let hz: f32 = std.f32.abs(state[pb + 6]) * 0.5
+            let th: f32 = p_th[p]
+            let ca: f32 = std.f32.cos(th)
+            let sa: f32 = std.f32.sin(th)
+            let lowest_z: f32 = p_wz[p] - (hx * std.f32.abs(sa) + hz * std.f32.abs(ca))
+            let clr_f: f32 = lowest_z - floor_z
+            if clr_f < p_clr[p] {
+                p_clr[p] = clr_f
+            }
+            if clr_f < live_clr {
+                live_clr = clr_f
+                if !is_bad {
+                    worst_part = (p + 1).to_f32()
+                }
+            }
+            if clr_f < 0.0 - CAD_CONTACT_EPS_MM {
+                let dep: f32 = 0.0 - clr_f
+                p_bad[p] = true
+                if !is_bad || dep > pen_mm {
+                    is_bad = true
+                    pen_mm = dep
+                    let lx: f32 = if sa >= 0.0 { 0.0 - hx } else { hx }
+                    let lz: f32 = if ca >= 0.0 { 0.0 - hz } else { hz }
+                    cx_cad = p_wx[p] + (lx * ca - lz * sa)
+                    cy_cad = p_wy[p]
+                    cz_cad = lowest_z
+                    have_contact = true
+                    worst_part = (p + 1).to_f32()
+                }
+            }
+        }
+    }
+
+    // 2. Exact 2D XZ SAT + Y overlap: moving body (joint >= 0 && role == 0)
+    //    vs prop (role == 1) or static body (joint < 0 && role != 2).
+    for a in 0..p_count {
+        let ab: u64 = p_base + a * ASM_PART_STRIDE
+        let aj: i32 = state[ab].to_i32()
+        let arole: i32 = state[ab + 7].to_i32()
+        if aj >= 0i32 && arole == 0i32 {
+            let ahx: f32 = std.f32.abs(state[ab + 4]) * 0.5
+            let ahy: f32 = std.f32.abs(state[ab + 5]) * 0.5
+            let ahz: f32 = std.f32.abs(state[ab + 6]) * 0.5
+            for b in 0..p_count {
+                if a != b {
+                    let bb: u64 = p_base + b * ASM_PART_STRIDE
+                    let bj: i32 = state[bb].to_i32()
+                    let brole: i32 = state[bb + 7].to_i32()
+                    if brole == 1i32 || (bj < 0i32 && brole != 2i32) {
+                        let bhx: f32 = std.f32.abs(state[bb + 4]) * 0.5
+                        let bhy: f32 = std.f32.abs(state[bb + 5]) * 0.5
+                        let bhz: f32 = std.f32.abs(state[bb + 6]) * 0.5
+                        let sep: f32 = sat_box_clearance_mm(
+                            p_wx[a], p_wy[a], p_wz[a], ahx, ahy, ahz, p_th[a],
+                            p_wx[b], p_wy[b], p_wz[b], bhx, bhy, bhz, p_th[b],
+                        )
+                        if sep < p_clr[a] { p_clr[a] = sep }
+                        if sep < p_clr[b] { p_clr[b] = sep }
+                        if sep < live_clr {
+                            live_clr = sep
+                            if !is_bad {
+                                worst_part = (a + 1).to_f32()
+                            }
+                        }
+                        if sep < 0.0 - CAD_CONTACT_EPS_MM {
+                            let dep: f32 = 0.0 - sep
+                            p_bad[a] = true
+                            p_bad[b] = true
+                            if !is_bad || dep > pen_mm {
+                                is_bad = true
+                                pen_mm = dep
+                                cx_cad = (p_wx[a] + p_wx[b]) * 0.5
+                                cy_cad = (p_wy[a] + p_wy[b]) * 0.5
+                                cz_cad = (p_wz[a] + p_wz[b]) * 0.5
+                                have_contact = true
+                                worst_part = (a + 1).to_f32()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Loop-closure constraints: dist(T_a(p), T_b(p)) <= tol_mm (default 2.0).
+    let max_cerr: f32 = 0.0
+    for c in 0..c_count {
+        let cb: u64 = c_base + c * ASM_CONSTRAINT_STRIDE
+        let ja: i32 = state[cb].to_i32()
+        let jb: i32 = state[cb + 1].to_i32()
+        let px: f32 = state[cb + 2]
+        let py: f32 = state[cb + 3]
+        let pz: f32 = state[cb + 4]
+        let raw_tol: f32 = state[cb + 5]
+        let tol: f32 = if raw_tol > 0.0 { raw_tol } else { 2.0 }
+
+        let aox: f32 = 0.0
+        let aoy: f32 = 0.0
+        let aoz: f32 = 0.0
+        let ath: f32 = 0.0
+        if ja >= 0i32 && ja.to_u64() < j_count {
+            let ji: u64 = ja.to_u64()
+            aox = j_ox[ji]
+            aoy = j_oy[ji]
+            aoz = j_oz[ji]
+            ath = j_th[ji]
+        }
+        let box_x: f32 = 0.0
+        let boy: f32 = 0.0
+        let boz: f32 = 0.0
+        let bth: f32 = 0.0
+        if jb >= 0i32 && jb.to_u64() < j_count {
+            let ji: u64 = jb.to_u64()
+            box_x = j_ox[ji]
+            boy = j_oy[ji]
+            boz = j_oz[ji]
+            bth = j_th[ji]
+        }
+        let pa = apply_joint_pt(aox, aoy, aoz, ath, px, py, pz)
+        let pb_pt = apply_joint_pt(box_x, boy, boz, bth, px, py, pz)
+        let ex: f32 = pa.0 - pb_pt.0
+        let ey: f32 = pa.1 - pb_pt.1
+        let ez: f32 = pa.2 - pb_pt.2
+        let dist: f32 = std.f32.sqrt(ex * ex + ey * ey + ez * ez)
+        if dist > max_cerr {
+            max_cerr = dist
+        }
+        if dist > tol {
+            let excess: f32 = dist - tol
+            let c_clr: f32 = 0.0 - excess
+            if c_clr < live_clr {
+                live_clr = c_clr
+            }
+            if !is_bad || (!have_contact && excess > pen_mm) || excess > pen_mm {
+                is_bad = true
+                pen_mm = excess
+                cx_cad = (pa.0 + pb_pt.0) * 0.5
+                cy_cad = (pa.1 + pb_pt.1) * 0.5
+                cz_cad = (pa.2 + pb_pt.2) * 0.5
+                have_contact = true
+            }
+        }
+    }
+
+    if live_clr > 9000.0 {
+        live_clr = 99.0
+    }
+    // Map CAD Z-up (cx, cy, cz) -> renderer Y-up (cx, cz, -cy) * MM_TO_SCENE.
+    EvalPose {
+        live_clr: live_clr,
+        is_bad: is_bad,
+        pen_mm: pen_mm,
+        cerr_mm: max_cerr,
+        cx_scene: if is_bad { cx_cad * MM_TO_SCENE } else { 0.0 },
+        cy_scene: if is_bad { cz_cad * MM_TO_SCENE } else { 0.0 },
+        cz_scene: if is_bad { (0.0 - cy_cad) * MM_TO_SCENE } else { 0.0 },
+        worst_part: worst_part,
+        angle_deg: angle_deg,
+    }
+}
+
+priv fn run_custom_sweep(state: [f32], floor_mm: f32) -> SweepResult {
+    let min_clr: f32 = 9999.0
+    let worst_sample: u32 = 0u32
+    let conflicts: u32 = 0u32
+    let first_conflict: u32 = 65535u32
+    let m0: u32 = 0u32
+    let m1: u32 = 0u32
+    let m2: u32 = 0u32
+    let m3: u32 = 0u32
+
+    let p_wx: [f32; 15] = [0.0; 15]
+    let p_wy: [f32; 15] = [0.0; 15]
+    let p_wz: [f32; 15] = [0.0; 15]
+    let p_th: [f32; 15] = [0.0; 15]
+    let p_clr: [f32; 15] = [0.0; 15]
+    let p_bad: [bool; 15] = [false; 15]
+
+    for s in 0..SWEEP_SAMPLES.to_u64() {
+        let su: u32 = s.to_u32()
+        let p: ProgressInt = clamp_progress(su * SWEEP_STEP)
+        let ep: EvalPose = eval_custom_pose(
+            state, p, floor_mm,
+            mut p_wx, mut p_wy, mut p_wz, mut p_th, mut p_clr, mut p_bad,
+        )
+        if ep.live_clr < min_clr {
+            min_clr = ep.live_clr
+            worst_sample = su
+        }
+        if ep.is_bad {
+            conflicts += 1u32
+            if first_conflict == 65535u32 {
+                first_conflict = su
+            }
+            let next_mask = set_mask_bit(m0, m1, m2, m3, su)
+            m0 = next_mask.0
+            m1 = next_mask.1
+            m2 = next_mask.2
+            m3 = next_mask.3
+        }
+    }
+    SweepResult {
+        min_clr: min_clr,
+        conflicts: conflicts,
+        first_conflict: first_conflict,
+        worst_sample: worst_sample,
+        mask0: m0,
+        mask1: m1,
+        mask2: m2,
+        mask3: m3,
+    }
+}
+
+priv fn build_custom_assembly(
+    state: [f32],
+    mut aux: [f32],
+    progress: ProgressInt,
+    floor_mm: f32,
+) -> (u32, EvalPose, u32, u32) {
+    let j_count: u64 = state[ST_J_COUNT].to_i32().to_u64()
+    let p_count: u64 = state[ST_P_COUNT].to_i32().to_u64()
+    let c_count: u64 = state[ST_C_COUNT].to_i32().to_u64()
+    let floor_z: f32 = state[ST_BASE_FLOOR] + floor_mm
+    let p_base: u64 = ST_DESC_BASE + ASM_HDR_LEN + j_count * ASM_JOINT_STRIDE
+
+    let p_wx: [f32; 15] = [0.0; 15]
+    let p_wy: [f32; 15] = [0.0; 15]
+    let p_wz: [f32; 15] = [0.0; 15]
+    let p_th: [f32; 15] = [0.0; 15]
+    let p_clr: [f32; 15] = [0.0; 15]
+    let p_bad: [bool; 15] = [false; 15]
+
+    let ep: EvalPose = eval_custom_pose(
+        state, progress, floor_mm,
+        mut p_wx, mut p_wy, mut p_wz, mut p_th, mut p_clr, mut p_bad,
+    )
+
+    // Slot 0: floor plate (part_id = 0, mat_code = 0).
+    let n: u32 = write_box(mut aux, 0u32, 0.0, floor_z - 3.0, 0.0, 0.0, 400.0, 6.0, 240.0, 0.0, 0.0, 0.0, 99.0, 0.0)
+
+    // Slots 1..p_count: CAD parts mapped from Z-up (x, y, z) -> Y-up (x, z, -y).
+    for p in 0..p_count {
+        let pb: u64 = p_base + p * ASM_PART_STRIDE
+        let j_idx: i32 = state[pb].to_i32()
+        let sx: f32 = state[pb + 4]
+        let sy: f32 = state[pb + 5]
+        let sz: f32 = state[pb + 6]
+        let role: i32 = state[pb + 7].to_i32()
+        let clr_val: f32 = if p_clr[p] > 9000.0 { 99.0 } else { p_clr[p] }
+        let mat: f32 = if p_bad[p] {
+            4.0
+        } else if role == 1i32 {
+            2.0
+        } else if role == 2i32 || j_idx < 0i32 {
+            5.0
+        } else {
+            mat_for_clearance(clr_val, false)
+        }
+        n = write_box(
+            mut aux,
+            n,
+            p_wx[p],
+            p_wz[p],
+            0.0 - p_wy[p],
+            p_th[p],
+            sx,
+            sz,
+            sy,
+            mat,
+            0.0,
+            0.0,
+            clr_val,
+            (p + 1).to_f32(),
+        )
+    }
+
+    (n, ep, j_count.to_u32(), c_count.to_u32())
+}
+
+// ============================================================================
+// Frame packing & Patch Bus telemetry (`aux[192..207]`)
+// ============================================================================
+
+priv fn pack_frame(
+    mut state: [f32],
+    mut aux: [f32],
+    mut uniforms: [f32],
+    time: f32,
+    dt: f32,
+    aspect: f32,
+    px: f32,
+    py: f32,
+    pdown: u32,
+    mode: u32,
+    progress: ProgressInt,
+    ticks: f32,
+    floor_mm: f32,
+    theme_light: u32,
+    gpu_compute: u32,
+    ring_slot: u32,
+) -> u32 {
+    let custom_active: bool = state[ST_CUSTOM_ACTIVE] > 0.5
+    let box_count: u32 = 0u32
+    let active_joints: u32 = 0u32
+    let active_constraints: u32 = 0u32
+    let ep: EvalPose = EvalPose {
+        live_clr: 99.0,
+        is_bad: false,
+        pen_mm: 0.0,
+        cerr_mm: 0.0,
+        cx_scene: 0.0,
+        cy_scene: 0.0,
+        cz_scene: 0.0,
+        worst_part: 0.0,
+        angle_deg: 0.0,
+    }
+    let sweep: SweepResult = SweepResult {
+        min_clr: 99.0,
+        conflicts: 0u32,
+        first_conflict: 65535u32,
+        worst_sample: 0u32,
+        mask0: 0u32,
+        mask1: 0u32,
+        mask2: 0u32,
+        mask3: 0u32,
+    }
+
+    if custom_active {
+        let built = build_custom_assembly(state, mut aux, progress, floor_mm)
+        box_count = built.0
+        ep = built.1
+        active_joints = built.2
+        active_constraints = built.3
+        sweep = run_custom_sweep(state, floor_mm)
+    } else {
+        let built = build_mechanism(mut aux, mode, progress, floor_mm)
+        box_count = built.0
+        ep = built.1
+        active_joints = built.2
+        active_constraints = built.3
+        sweep = run_sweep(mode, floor_mm)
+    }
+
+    let contact_active: f32 = if ep.is_bad { 1.0 } else { 0.0 }
+    let custom_flag: f32 = if custom_active { 1.0 } else { 0.0 }
+    let active_parts: u32 = if custom_active {
+        state[ST_P_COUNT].to_i32().to_u32()
+    } else {
+        box_count
+    }
+
+    // Write Patch Bus + Sweep Telemetry block (`aux[192..207]`).
+    aux[AUX_CONTACT_ACTIVE] = contact_active
+    aux[AUX_CONTACT_X] = gw_abi.safe_f32(ep.cx_scene, 0.0)
+    aux[AUX_CONTACT_Y] = gw_abi.safe_f32(ep.cy_scene, 0.0)
+    aux[AUX_CONTACT_Z] = gw_abi.safe_f32(ep.cz_scene, 0.0)
+    aux[AUX_PENETRATION_MM] = gw_abi.safe_f32(ep.pen_mm, 0.0)
+    aux[AUX_LIVE_CLR_MM] = gw_abi.safe_f32(ep.live_clr, 0.0)
+    aux[AUX_CONSTRAINT_ERR_MM] = gw_abi.safe_f32(ep.cerr_mm, 0.0)
+    aux[AUX_CUSTOM_ACTIVE] = custom_flag
+    aux[AUX_MASK_BASE] = std.f32.from_bits(sweep.mask0)
+    aux[AUX_MASK_BASE + 1] = std.f32.from_bits(sweep.mask1)
+    aux[AUX_MASK_BASE + 2] = std.f32.from_bits(sweep.mask2)
+    aux[AUX_MASK_BASE + 3] = std.f32.from_bits(sweep.mask3)
+    aux[AUX_JOINT_COUNT] = active_joints.to_f32()
+    aux[AUX_PART_COUNT] = active_parts.to_f32()
+    aux[AUX_CONSTRAINT_COUNT] = active_constraints.to_f32()
+    aux[AUX_WORST_PART_ID] = ep.worst_part
+
+    // Mirror latest telemetry into state[16..26].
+    state[ST_LAST_LIVE_CLR] = gw_abi.safe_f32(ep.live_clr, 0.0)
+    state[ST_LAST_MIN_CLR] = gw_abi.safe_f32(sweep.min_clr, 0.0)
+    state[ST_LAST_CONFLICTS] = sweep.conflicts.to_f32()
+    state[ST_LAST_FIRST] = sweep.first_conflict.to_f32()
+    state[ST_LAST_CONTACT_ACT] = contact_active
+    state[ST_LAST_CX] = gw_abi.safe_f32(ep.cx_scene, 0.0)
+    state[ST_LAST_CY] = gw_abi.safe_f32(ep.cy_scene, 0.0)
+    state[ST_LAST_CZ] = gw_abi.safe_f32(ep.cz_scene, 0.0)
+    state[ST_LAST_PEN] = gw_abi.safe_f32(ep.pen_mm, 0.0)
+    state[ST_LAST_CERR] = gw_abi.safe_f32(ep.cerr_mm, 0.0)
+    state[ST_LAST_WORST_PART] = ep.worst_part
+
+    let hash: u64 = gw_abi.FNV_OFFSET
+    hash = gw_abi.fnv_mix(hash, mode.to_u64())
+    hash = gw_abi.fnv_mix(hash, progress.to_u64())
+    hash = gw_abi.fnv_mix(hash, sweep.conflicts.to_u64())
+    hash = gw_abi.fnv_mix(hash, sweep.first_conflict.to_u64())
+    hash = gw_abi.fnv_mix(hash, std.f32.to_bits(ep.live_clr).to_u64())
+    hash = gw_abi.fnv_mix(hash, std.f32.to_bits(sweep.min_clr).to_u64())
+    if custom_active {
+        hash = gw_abi.fnv_mix(hash, 1u64)
+        hash = gw_abi.fnv_mix(hash, std.f32.to_bits(ep.cerr_mm).to_u64())
+    }
+    let total_floats: u64 = box_count.to_u64() * BOX_STRIDE
+    for i in 0..total_floats {
+        hash = gw_abi.fnv_mix(hash, std.f32.to_bits(aux[i]).to_u64())
+    }
+    let hash_lo: u32 = (hash & 0xffff_ffffu64).to_u32()
+    let hash_hi: u32 = (hash >> 32u64).to_u32()
+
+    uniforms[0] = time
+    uniforms[1] = dt
+    uniforms[2] = aspect
+    uniforms[3] = px
+    uniforms[4] = py
+    uniforms[5] = if pdown != 0u32 { 1.0 } else { 0.0 }
+    uniforms[6] = mode.to_f32()
+    uniforms[7] = box_count.to_f32()
+    uniforms[8] = ticks
+    uniforms[9] = sweep.min_clr
+    uniforms[10] = sweep.conflicts.to_f32()
+    uniforms[11] = std.f32.from_bits(hash_lo)
+    uniforms[12] = std.f32.from_bits(hash_hi)
+    uniforms[13] = progress.to_f32() / PROGRESS_MAX.to_f32()
+    uniforms[14] = floor_mm
+    uniforms[15] = if theme_light != 0u32 { 1.0 } else { 0.0 }
+    uniforms[16] = state[ST_YAW]
+    uniforms[17] = state[ST_PITCH]
+    uniforms[18] = state[ST_CAM_DIST]
+    uniforms[19] = progress.to_f32()
+    uniforms[20] = ep.angle_deg
+    uniforms[21] = sweep.first_conflict.to_f32()
+    uniforms[22] = if gpu_compute != 0u32 { 1.0 } else { 0.0 }
+    uniforms[23] = ring_slot.to_f32()
+    box_count
+}
+
+// ============================================================================
+// ABI v3 exports
+// ============================================================================
+
+@export("cart_ctrl_len")
+pub fn cart_ctrl_len() -> u32 { gw_abi.CTRL_LEN.to_u32() }
+
+@export("cart_cmd_capacity")
+pub fn cart_cmd_capacity() -> u32 { gw_abi.CMD_BUF_LEN.to_u32() }
+
+@export("cart_desc")
+pub fn cart_desc(mut out: [u32]) -> u32 {
+    let meta_bytes: [u8] = META_JSON
+    let caps: u32 = gw_abi.CAP_GPU_COMPUTE
+        | gw_abi.CAP_CPU_FALLBACK
+        | gw_abi.CAP_INTERACTIVE_DRAG
+        | gw_abi.CAP_SEMANTIC_TREE
+        | gw_abi.CAP_PATCH_PRODUCER
+        | gw_abi.CAP_DYNAMIC_ASSEMBLY
+    gw_abi.write_desc(
+        mut out,
+        CART_ID,
+        gw_abi.CART_KIND_CAD_RIG,
+        caps,
+        200u32,
+        200u32,
+        100u32,
+        100u32,
+        STATE_LEN.to_u32(),
+        STATE_LEN.to_u32(),
+        AUX_LEN.to_u32(),
+        AUX_LEN.to_u32(),
+        gw_abi.UNIFORM_LEN.to_u32(),
+        meta_bytes.len().to_u32(),
+    )
+}
+
+@export("cart_meta_json")
+pub fn cart_meta_json(mut out: [u8]) -> u32 {
+    gw_abi.copy_meta_json(META_JSON, mut out)
+}
+
+@export("cart_init")
+pub fn cart_init(
+    mut ctrl: [u32],
+    mut state: [f32],
+    mut aux: [f32],
+    mut uniforms: [f32],
+    count: u32,
+    seed: u32,
+    gpu_compute: u32,
+) -> u32 {
+    if !buffers_ok(ctrl, state, aux, uniforms) { return 0u32 }
+    let rate: u32 = clamp_step_rate(count)
+    for k in 0..STATE_LEN { state[k] = 0.0 }
+    for k in 0..AUX_LEN { aux[k] = 0.0 }
+    let rng: u32 = gw_abi.splitmix32(seed ^ 0xca40_2700u32)
+    let p0_init: ProgressInt = clamp_progress(((rng % 20u32) * SWEEP_STEP) % PROGRESS_MAX)
+    state[ST_PROGRESS] = p0_init.to_f32()
+    state[ST_DIR] = 1.0
+    state[ST_YAW] = 0.42
+    state[ST_PITCH] = 0.36
+    state[ST_CAM_DIST] = 3.65
+    gw_abi.lifecycle_init(mut ctrl, rate, gpu_compute)
+    let _ = pack_frame(mut state, mut aux, mut uniforms, 0.0, 0.016, 1.6, 0.0, 0.0, 0u32, 0u32, p0_init, 0.0, 0.0, 0u32, gpu_compute, 0u32)
+    rate
+}
+
+/// Loads a compiled `cad-workshop` assembly descriptor into `state[32..383]`.
+/// Passing magic != 3001.0 or an invalid descriptor clears `ST_CUSTOM_ACTIVE` and returns 0.
+@export("cart_load_assembly")
+pub fn cart_load_assembly(mut state: [f32], desc_f32: [f32]) -> u32 {
+    if state.len() < STATE_LEN { return 0u32 }
+    if desc_f32.len() < ASM_HDR_LEN || desc_f32[0] != ASM_MAGIC {
+        state[ST_CUSTOM_ACTIVE] = 0.0
+        state[ST_J_COUNT] = 0.0
+        state[ST_P_COUNT] = 0.0
+        state[ST_C_COUNT] = 0.0
+        state[ST_BASE_FLOOR] = 0.0
+        return 0u32
+    }
+    if !is_exact_int_in(desc_f32[1], 0i32, ASM_MAX_JOINTS.to_i32())
+        || !is_exact_int_in(desc_f32[2], 1i32, ASM_MAX_PARTS.to_i32())
+        || !is_exact_int_in(desc_f32[3], 0i32, ASM_MAX_CONSTRAINTS.to_i32())
+        || !std.f32.is_finite(desc_f32[4])
+    {
+        state[ST_CUSTOM_ACTIVE] = 0.0
+        state[ST_J_COUNT] = 0.0
+        state[ST_P_COUNT] = 0.0
+        state[ST_C_COUNT] = 0.0
+        state[ST_BASE_FLOOR] = 0.0
+        return 0u32
+    }
+
+    let j_count: u64 = desc_f32[1].to_i32().to_u64()
+    let p_count: u64 = desc_f32[2].to_i32().to_u64()
+    let c_count: u64 = desc_f32[3].to_i32().to_u64()
+    let needed: u64 = ASM_HDR_LEN + j_count * ASM_JOINT_STRIDE + p_count * ASM_PART_STRIDE + c_count * ASM_CONSTRAINT_STRIDE
+    if needed > desc_f32.len() || needed > ST_DESC_CAP {
+        state[ST_CUSTOM_ACTIVE] = 0.0
+        state[ST_J_COUNT] = 0.0
+        state[ST_P_COUNT] = 0.0
+        state[ST_C_COUNT] = 0.0
+        state[ST_BASE_FLOOR] = 0.0
+        return 0u32
+    }
+
+    // Validate joint parent indices, part joint refs, and constraint joint refs.
+    for j in 0..j_count {
+        let jb: u64 = ASM_HDR_LEN + j * ASM_JOINT_STRIDE
+        if !is_exact_int_in(desc_f32[jb], 0i32, 3i32)
+            || !is_exact_int_in(desc_f32[jb + 1], -1i32, j.to_i32() - 1i32)
+        {
+            state[ST_CUSTOM_ACTIVE] = 0.0
+            return 0u32
+        }
+        for k in 2..ASM_JOINT_STRIDE {
+            if !std.f32.is_finite(desc_f32[jb + k]) {
+                state[ST_CUSTOM_ACTIVE] = 0.0
+                return 0u32
+            }
+        }
+    }
+    let p_base: u64 = ASM_HDR_LEN + j_count * ASM_JOINT_STRIDE
+    for p in 0..p_count {
+        let pb: u64 = p_base + p * ASM_PART_STRIDE
+        if !is_exact_int_in(desc_f32[pb], -1i32, j_count.to_i32() - 1i32) {
+            state[ST_CUSTOM_ACTIVE] = 0.0
+            return 0u32
+        }
+        for k in 1..ASM_PART_STRIDE {
+            if !std.f32.is_finite(desc_f32[pb + k]) {
+                state[ST_CUSTOM_ACTIVE] = 0.0
+                return 0u32
+            }
+        }
+    }
+    let c_base: u64 = p_base + p_count * ASM_PART_STRIDE
+    for c in 0..c_count {
+        let cb: u64 = c_base + c * ASM_CONSTRAINT_STRIDE
+        if !is_exact_int_in(desc_f32[cb], -1i32, j_count.to_i32() - 1i32)
+            || !is_exact_int_in(desc_f32[cb + 1], -1i32, j_count.to_i32() - 1i32)
+        {
+            state[ST_CUSTOM_ACTIVE] = 0.0
+            return 0u32
+        }
+        for k in 2..ASM_CONSTRAINT_STRIDE {
+            if !std.f32.is_finite(desc_f32[cb + k]) {
+                state[ST_CUSTOM_ACTIVE] = 0.0
+                return 0u32
+            }
+        }
+    }
+
+    for i in 0..needed {
+        state[ST_DESC_BASE + i] = desc_f32[i]
+    }
+    state[ST_CUSTOM_ACTIVE] = 1.0
+    state[ST_J_COUNT] = j_count.to_f32()
+    state[ST_P_COUNT] = p_count.to_f32()
+    state[ST_C_COUNT] = c_count.to_f32()
+    state[ST_BASE_FLOOR] = desc_f32[4]
+    p_count.to_u32()
+}
+
+/// Action ("Snap Worst"): snaps `progress` to the first conflict sample (or worst-clearance sample)
+/// for the active built-in mode or loaded dynamic assembly.
+@export("cart_action")
+pub fn cart_action(
+    mut ctrl: [u32],
+    mut state: [f32],
+    count: u32,
+    px: f32,
+    py: f32,
+    strength: f32,
+    radius: f32,
+    gpu_compute: u32,
+) -> u32 {
+    let _ = count
+    let _ = px
+    let _ = py
+    let _ = strength
+    let _ = radius
+    let _ = gpu_compute
+    if ctrl.len() < gw_abi.CTRL_LEN || state.len() < STATE_LEN { return 0u32 }
+    let mode: u32 = ctrl[gw_abi.CTRL_IMP_RAD] % 3u32
+    let floor_mm: f32 = gw_abi.clamp_f32(std.f32.from_bits(ctrl[gw_abi.CTRL_IMP_STR]), -20.0, 20.0)
+    let sweep: SweepResult = if state[ST_CUSTOM_ACTIVE] > 0.5 {
+        run_custom_sweep(state, floor_mm)
+    } else {
+        run_sweep(mode, floor_mm)
+    }
+    let target_sample: u32 = if sweep.first_conflict != 65535u32 { sweep.first_conflict } else { sweep.worst_sample }
+    let target_p: ProgressInt = clamp_progress(target_sample * SWEEP_STEP)
+    state[ST_PROGRESS] = target_p.to_f32()
+    state[ST_SNAP_FLASH] = 1.0
+    ctrl[gw_abi.CTRL_IMP_PENDING] = 1u32
+    target_p.to_u64().to_u32()
+}
+
+@export("cart_retire_fence")
+pub fn cart_retire_fence(mut ctrl: [u32], epoch: u32, device_gen: u32, serial: u32) -> u32 {
+    gw_abi.lifecycle_retire_fence(mut ctrl, epoch, device_gen, serial)
+}
+
+@export("cart_device_lost")
+pub fn cart_device_lost(mut ctrl: [u32], new_device_gen: u32) -> u32 {
+    gw_abi.lifecycle_device_lost(mut ctrl, new_device_gen)
+}
+
+pub fn plan_frame_with_sink(
+    mut ctrl: [u32],
+    mut cmd: [u32],
+    mut state: [f32],
+    mut aux: [f32],
+    mut uniforms: [f32],
+    count: u32,
+    dt: f32,
+    aspect: f32,
+    px: f32,
+    py: f32,
+    pdown: u32,
+    mode: u32,
+    p0: f32,
+    p1: f32,
+    theme_light: u32,
+    gpu_compute: u32,
+) -> u32 needs { gw_abi.GpuSink } {
+    if cmd.len() < gw_abi.CMD_BUF_LEN || !buffers_ok(ctrl, state, aux, uniforms) { return 0u32 }
+
+    let slot: gw_abi.RingSlot = match gw_abi.lifecycle_acquire_slot(mut ctrl) {
+        Option.Some(s) => s
+        Option.None => { return 0u32 }
+    }
+    let slot_u32: u32 = slot.to_u64().to_u32()
+
+    let rate: u32 = clamp_step_rate(count)
+    let m: gw_abi.CartMode = gw_abi.normalize_mode(mode)
+    let m_u32: u32 = m.to_u64().to_u32()
+    let cdt: f32 = gw_abi.clamp_f32(gw_abi.safe_f32(dt, 0.016), 0.0001, 0.05)
+    let caspect: f32 = gw_abi.clamp_f32(gw_abi.safe_f32(aspect, 1.6), 0.25, 4.0)
+    let cpx: f32 = gw_abi.clamp_f32(gw_abi.safe_f32(px, 0.0), -caspect * 1.2, caspect * 1.2)
+    let cpy: f32 = gw_abi.clamp_f32(gw_abi.safe_f32(py, 0.0), -1.2, 1.2)
+    let travel_norm: f32 = gw_abi.clamp_f32(gw_abi.safe_f32(p0, 0.45), 0.0, 1.0)
+    let floor_mm: f32 = gw_abi.clamp_f32(gw_abi.safe_f32(p1, 0.0), -20.0, 20.0)
+
+    // Store active mode/floor in ctrl slots so cart_action ("Snap Worst") reads exact state.
+    ctrl[gw_abi.CTRL_IMP_RAD] = m_u32
+    ctrl[gw_abi.CTRL_IMP_STR] = std.f32.to_bits(floor_mm)
+
+    // Camera orbit inertia.
+    if pdown != 0u32 && state[ST_PREV_PDOWN] > 0.5 {
+        let dx: f32 = cpx - state[ST_PREV_PX]
+        let dy: f32 = cpy - state[ST_PREV_PY]
+        state[ST_YAW_VEL] = gw_abi.clamp_f32(state[ST_YAW_VEL] - dx * 4.2, -5.0, 5.0)
+        state[ST_PITCH_VEL] = gw_abi.clamp_f32(state[ST_PITCH_VEL] + dy * 3.6, -4.0, 4.0)
+    }
+    state[ST_PREV_PDOWN] = if pdown != 0u32 { 1.0 } else { 0.0 }
+    state[ST_PREV_PX] = cpx
+    state[ST_PREV_PY] = cpy
+    let cam_damp: f32 = gw_abi.clamp_f32(1.0 - 4.5 * cdt, 0.1, 1.0)
+    state[ST_YAW_VEL] *= cam_damp
+    state[ST_PITCH_VEL] *= cam_damp
+    state[ST_YAW] += state[ST_YAW_VEL] * cdt
+    state[ST_PITCH] = gw_abi.clamp_f32(state[ST_PITCH] + state[ST_PITCH_VEL] * cdt, -0.35, 1.15)
+    state[ST_SNAP_FLASH] = gw_abi.clamp_f32(state[ST_SNAP_FLASH] - cdt * 2.0, 0.0, 1.0)
+
+    // Integer-progress stepping (exact 50/100/200 u/tick, or manual scrub when rate==0).
+    let cur_p: i32 = state[ST_PROGRESS].to_i32()
+    if ctrl[gw_abi.CTRL_IMP_PENDING] != 0u32 {
+        ctrl[gw_abi.CTRL_IMP_PENDING] = 0u32
+    } else if rate == 0u32 {
+        let slider_idx: u32 = (travel_norm * 1000.0 + 0.5).to_u32()
+        let clamped_slider: u32 = if slider_idx > 1000u32 { 1000u32 } else { slider_idx }
+        cur_p = (clamped_slider * 27u32).to_i32()
+    } else {
+        let dir: i32 = if state[ST_DIR] >= 0.0 { 1i32 } else { -1i32 }
+        let next_p: i32 = cur_p + dir * rate.to_i32()
+        if next_p >= PROGRESS_MAX.to_i32() {
+            cur_p = PROGRESS_MAX.to_i32()
+            state[ST_DIR] = -1.0
+        } else if next_p <= 0i32 {
+            cur_p = 0i32
+            state[ST_DIR] = 1.0
+        } else {
+            cur_p = next_p
+        }
+    }
+    let prog: ProgressInt = clamp_progress(cur_p.to_u32())
+    state[ST_PROGRESS] = prog.to_f32()
+
+    let time: f32 = gw_abi.safe_f32(uniforms[0], 0.0) + cdt
+    let ticks: f32 = gw_abi.safe_f32(uniforms[8], 0.0) + 1.0
+    let epoch: u32 = ctrl[gw_abi.CTRL_EPOCH]
+    let dev_gen: u32 = ctrl[gw_abi.CTRL_DEVICE_GEN]
+    let serial: u32 = ctrl[gw_abi.CTRL_NEXT_SERIAL]
+    let res_gen: u32 = ctrl[gw_abi.CTRL_RES_GEN]
+    let ring_off: u32 = slot_u32 * gw_abi.align_up_u32(gw_abi.UNIFORM_BYTES, gw_abi.RING_SLOT_ALIGN)
+
+    let box_count: u32 = pack_frame(
+        mut state, mut aux, mut uniforms, time, cdt, caspect, cpx, cpy,
+        pdown, m_u32, prog, ticks, floor_mm, theme_light, gpu_compute, slot_u32,
+    )
+    // Upload ONLY box descriptors (box_count * 48 B); Patch Bus aux[192..207] stays host-side.
+    let aux_bytes: u32 = box_count * (BOX_STRIDE.to_u32() * 4u32)
+
+    let clear_r: u32 = std.f32.to_bits(if theme_light != 0u32 { 0.960 } else { 0.036 })
+    let clear_g: u32 = std.f32.to_bits(if theme_light != 0u32 { 0.963 } else { 0.038 })
+    let clear_b: u32 = std.f32.to_bits(if theme_light != 0u32 { 0.968 } else { 0.048 })
+    let clear_a: u32 = std.f32.to_bits(1.0)
+
+    let cc: u32 = 0u32
+    let upload_bytes: u32 = gw_abi.UNIFORM_BYTES + aux_bytes
+    cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_BEGIN_FRAME, epoch, dev_gen, serial, slot_u32, ring_off, 0u32, 0u32)
+    cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_UPLOAD_BUFFER, gw_abi.BUF_UNIFORM_RING, ring_off, gw_abi.SRC_UNIFORMS, 0u32, gw_abi.UNIFORM_BYTES, 0u32, 0u32)
+
+    if ctrl[gw_abi.CTRL_RETIRED_PENDING] != 0u32 {
+        cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_RETIRE_RESOURCE, ctrl[gw_abi.CTRL_RETIRED_RES_GEN], 0u32, 0u32, 0u32, 0u32, 0u32, 0u32)
+        ctrl[gw_abi.CTRL_RETIRED_PENDING] = 0u32
+    }
+    ctrl[gw_abi.CTRL_GPU_DIRTY] = 0u32
+
+    cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_UPLOAD_BUFFER, gw_abi.BUF_SCENE_AUX, 0u32, gw_abi.SRC_AUX, 0u32, aux_bytes, 0u32, 0u32)
+    cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_BEGIN_RENDER_PASS, clear_r, clear_g, clear_b, clear_a, 0u32, 0u32, 0u32)
+    cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_DRAW_INSTANCED, gw_abi.PIPE_RENDER_CAD_RIG, 0u32, 36u32, box_count, ring_off, theme_light, m_u32)
+    cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_END_RENDER_PASS, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32)
+    cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_SUBMIT_FENCE, epoch, dev_gen, serial, slot_u32, res_gen, 0u32, 0u32)
+
+    gw_abi.lifecycle_commit_slot(mut ctrl, slot, serial)
+    ctrl[gw_abi.CTRL_LAST_CMDS] = cc
+    ctrl[gw_abi.CTRL_LAST_UPLOAD] = upload_bytes
+    gw_abi.GpuSink.finish(mut cmd, cc, upload_bytes, slot, serial, ctrl[gw_abi.CTRL_IN_FLIGHT], 0u32)
+    cc
+}
+
+@export("cart_plan_frame")
+pub fn cart_plan_frame(
+    mut ctrl: [u32],
+    mut cmd: [u32],
+    mut state: [f32],
+    mut aux: [f32],
+    mut uniforms: [f32],
+    count: u32,
+    dt: f32,
+    aspect: f32,
+    px: f32,
+    py: f32,
+    pdown: u32,
+    mode: u32,
+    p0: f32,
+    p1: f32,
+    theme_light: u32,
+    gpu_compute: u32,
+) -> u32 {
+    provide { gw_abi.GpuSink.CmdStream } {
+        plan_frame_with_sink(
+            mut ctrl, mut cmd, mut state, mut aux, mut uniforms,
+            count, dt, aspect, px, py, pdown, mode, p0, p1, theme_light, gpu_compute,
+        )
+    }
+}
+
+pub fn semantic_json_with_sink(
+    ctrl: [u32],
+    state: [f32],
+    aux: [f32],
+    uniforms: [f32],
+    mut out: [u8],
+) -> u32 needs { gw_abi.SceneSink } {
+    if !buffers_ok(ctrl, state, aux, uniforms) || out.len() == 0 { return 0u32 }
+    let mode_u: u32 = gw_abi.safe_f32(uniforms[6], 0.0).to_i32().to_u32()
+    let custom_b: bool = aux[AUX_CUSTOM_ACTIVE] > 0.5 || state[ST_CUSTOM_ACTIVE] > 0.5
+    let hash_lo: u32 = std.f32.to_bits(uniforms[11])
+    let hash_hi: u32 = std.f32.to_bits(uniforms[12])
+    let raw_prog: f32 = gw_abi.clamp_f32(gw_abi.safe_f32(uniforms[19], state[ST_PROGRESS]), 0.0, PROGRESS_MAX.to_f32())
+    let prog_u: u32 = raw_prog.to_u32()
+    let angle_deg: f32 = gw_abi.safe_f32(uniforms[20], 0.0)
+    let live_clr: f32 = gw_abi.safe_f32(aux[AUX_LIVE_CLR_MM], state[ST_LAST_LIVE_CLR])
+    let min_clr: f32 = gw_abi.safe_f32(uniforms[9], state[ST_LAST_MIN_CLR])
+    let conflicts_u: u32 = gw_abi.clamp_f32(gw_abi.safe_f32(uniforms[10], state[ST_LAST_CONFLICTS]), 0.0, 101.0).to_u32()
+    let first_raw: u32 = gw_abi.clamp_f32(gw_abi.safe_f32(uniforms[21], state[ST_LAST_FIRST]), 0.0, 65535.0).to_u32()
+    let first_i: i32 = if first_raw == 65535u32 { -1i32 } else { first_raw.to_i32() }
+    let contact_b: bool = aux[AUX_CONTACT_ACTIVE] > 0.5
+    let pen_mm: f32 = gw_abi.safe_f32(aux[AUX_PENETRATION_MM], state[ST_LAST_PEN])
+    let cerr_mm: f32 = gw_abi.safe_f32(aux[AUX_CONSTRAINT_ERR_MM], state[ST_LAST_CERR])
+    let joints_u: u32 = gw_abi.clamp_f32(gw_abi.safe_f32(aux[AUX_JOINT_COUNT], state[ST_J_COUNT]), 0.0, 16.0).to_u32()
+    let parts_u: u32 = gw_abi.clamp_f32(gw_abi.safe_f32(aux[AUX_PART_COUNT], state[ST_P_COUNT]), 0.0, 16.0).to_u32()
+    let constraints_u: u32 = gw_abi.clamp_f32(gw_abi.safe_f32(aux[AUX_CONSTRAINT_COUNT], state[ST_C_COUNT]), 0.0, 8.0).to_u32()
+
+    let p: u32 = gw_abi.SceneSink.begin_doc(mut out, 0u32)
+    p = gw_abi.SceneSink.field_str(mut out, p, "cartridge", "cad_kinematics", true)
+    p = gw_abi.SceneSink.field_u32(mut out, p, "kind", gw_abi.CART_KIND_CAD_RIG, true)
+    p = gw_abi.SceneSink.field_u32(mut out, p, "mode", mode_u, true)
+    p = gw_abi.SceneSink.field_bool(mut out, p, "custom_assembly", custom_b, true)
+    p = gw_abi.SceneSink.field_hex64(mut out, p, "state_hash", hash_lo, hash_hi, true)
+    p = gw_abi.SceneSink.field_u32(mut out, p, "progress", prog_u, true)
+    p = gw_abi.SceneSink.field_f32_2dp(mut out, p, "angle_deg", angle_deg, true)
+    p = gw_abi.SceneSink.field_f32_2dp(mut out, p, "live_clr_mm", live_clr, true)
+    p = gw_abi.SceneSink.field_f32_2dp(mut out, p, "min_clr_mm", min_clr, true)
+    p = gw_abi.SceneSink.field_u32(mut out, p, "conflicts", conflicts_u, true)
+    p = gw_abi.SceneSink.field_u32(mut out, p, "samples", SWEEP_SAMPLES, true)
+    p = gw_abi.SceneSink.field_i32(mut out, p, "first_conflict", first_i, true)
+    p = gw_abi.SceneSink.field_bool(mut out, p, "contact_active", contact_b, true)
+    p = gw_abi.SceneSink.field_f32_2dp(mut out, p, "penetration_mm", pen_mm, true)
+    p = gw_abi.SceneSink.field_f32_2dp(mut out, p, "constraint_err_mm", cerr_mm, true)
+    p = gw_abi.SceneSink.field_u32(mut out, p, "joints", joints_u, true)
+    p = gw_abi.SceneSink.field_u32(mut out, p, "parts", parts_u, true)
+    p = gw_abi.SceneSink.field_u32(mut out, p, "constraints", constraints_u, false)
+    gw_abi.SceneSink.end_doc(mut out, p)
+}
+
+@export("cart_semantic_json")
+pub fn cart_semantic_json(
+    ctrl: [u32],
+    state: [f32],
+    aux: [f32],
+    uniforms: [f32],
+    mut out: [u8],
+) -> u32 {
+    provide { gw_abi.SceneSink.JsonWriter } {
+        semantic_json_with_sink(ctrl, state, aux, uniforms, mut out)
+    }
+}
+
+@export("cart_root")
+pub fn root(flag: u32) -> u32 {
+    if flag == ROOT_MAGIC {
+        let desc: [u32; 16] = [0u32; 16]
+        let meta: [u8; 512] = [0u8; 512]
+        let sem: [u8; 512] = [0u8; 512]
+        let ctrl: [u32; 64] = [0u32; 64]
+        let cmd: [u32; 256] = [0u32; 256]
+        let st: [f32; 384] = [0.0; 384]
+        let asm_desc: [f32; 8] = [0.0; 8]
+        let aux: [f32; 256] = [0.0; 256]
+        let uni: [f32; 24] = [0.0; 24]
+        let _ = cart_ctrl_len()
+        let _ = cart_cmd_capacity()
+        let _ = cart_desc(mut desc)
+        let _ = cart_meta_json(mut meta)
+        let _ = cart_init(mut ctrl, mut st, mut aux, mut uni, 100u32, 1u32, 0u32)
+        let _ = cart_load_assembly(mut st, asm_desc)
+        let _ = cart_action(mut ctrl, mut st, 100u32, 0.0, 0.0, 1.0, 0.5, 0u32)
+        let _ = cart_plan_frame(mut ctrl, mut cmd, mut st, mut aux, mut uni, 100u32, 0.016, 1.6, 0.0, 0.0, 0u32, 0u32, 0.45, 0.0, 0u32, 0u32)
+        let _ = cart_semantic_json(ctrl, st, aux, uni, mut sem)
+        let ep: u32 = ctrl[gw_abi.CTRL_EPOCH]
+        let dg: u32 = ctrl[gw_abi.CTRL_DEVICE_GEN]
+        let _ = cart_retire_fence(mut ctrl, ep, dg, 1u32)
+        let _ = cart_device_lost(mut ctrl, 2u32)
+    }
+    ROOT_MAGIC
+}

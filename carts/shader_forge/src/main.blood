@@ -1,0 +1,570 @@
+// Cartridge 5: Shader Forge (Gateway ABI v3)
+// Universal WebGPU/WebGL2 cartridge shipping WGSL + GLSL ES 3.00 inside Blood WASM.
+// Pure Blood orbital camera + spring-damped 8-node crystal attractor rig + semantic tree.
+namespace cart_forge
+
+const CART_ID: u32 = 5u32
+const STATE_LEN: u64 = 64
+const AUX_LEN: u64 = 64
+const AUX_BYTES: u32 = 256u32
+const NUM_NODES: u64 = 8
+const ROOT_MAGIC: u32 = 0x464F_5233u32
+
+const ST_YAW: u64 = 0
+const ST_PITCH: u64 = 1
+const ST_YAW_VEL: u64 = 2
+const ST_PITCH_VEL: u64 = 3
+const ST_CAM_DIST: u64 = 4
+const ST_SHOCK_AMP: u64 = 5
+const ST_SHOCK_PHASE: u64 = 6
+const ST_SHOCK_X: u64 = 7
+const ST_SHOCK_Y: u64 = 8
+const ST_PREV_PDOWN: u64 = 9
+const ST_PREV_PX: u64 = 10
+const ST_PREV_PY: u64 = 11
+const ST_NODE_OFF: u64 = 16
+const ST_NODE_VEL: u64 = 24
+
+const META_JSON: str = "{\"id\":\"shader_forge\",\"name\":\"Shader Forge\",\"tagline\":\"Universal WebGPU/WebGL2 cartridge shipping WGSL + GLSL ES 3.00 inside Blood WASM\",\"modes\":[\"Hyperbolic Crystal\",\"Voxel Cathedral\",\"Plasma Vortex\"],\"unitLabel\":\"Ray Steps\",\"unitMinGpu\":24,\"unitStepGpu\":8,\"unitMinCpu\":24,\"unitStepCpu\":8,\"p0\":{\"label\":\"Twist\",\"min\":0,\"max\":2,\"step\":0.05,\"def\":0.65},\"p1\":{\"label\":\"Orbit\",\"min\":0,\"max\":2.5,\"step\":0.05,\"def\":0.85},\"action\":\"Pulse\"}"
+
+priv fn clamp_steps(raw: u32) -> u32 {
+    if raw < 24u32 { 24u32 } else if raw > 128u32 { 128u32 } else { raw }
+}
+
+priv fn buffers_ok(ctrl: [u32], state: [f32], aux: [f32], uniforms: [f32]) -> bool {
+    ctrl.len() >= gw_abi.CTRL_LEN && state.len() >= STATE_LEN && aux.len() >= AUX_LEN && uniforms.len() >= gw_abi.UNIFORM_LEN
+}
+
+priv fn mode_name(mode: u32) -> str {
+    if mode == 0u32 {
+        "Hyperbolic Crystal"
+    } else if mode == 1u32 {
+        "Voxel Cathedral"
+    } else {
+        "Plasma Vortex"
+    }
+}
+
+priv fn write_accents(
+    mut aux: [f32],
+    mode: u32,
+    theme_light: u32,
+    time: f32,
+    twist: f32,
+    orbit: f32,
+    px: f32,
+    py: f32,
+    pdown: u32,
+    shock_amp: f32,
+    shock_phase: f32,
+) {
+    // scene[12]: 4 harmonic phase coefficients.
+    aux[48] = std.f32.sin(time * (0.7 + orbit * 0.35))
+    aux[49] = std.f32.cos(time * 0.55 + twist * 1.3)
+    aux[50] = std.f32.sin(shock_phase * 1.8) * shock_amp
+    aux[51] = gw_abi.clamp_f32(twist * 0.5 + shock_amp * 0.35, 0.0, 2.0)
+
+    // scene[13]: pointer + shock coupling.
+    aux[52] = px
+    aux[53] = py
+    aux[54] = if pdown != 0u32 { 1.0 } else { 0.0 }
+    aux[55] = shock_amp
+
+    // scene[14] & scene[15]: mode/theme-aware primary & secondary color accents.
+    let light: bool = theme_light != 0u32
+    let pulse: f32 = gw_abi.clamp_f32(shock_amp * 0.25, 0.0, 0.35)
+    if mode == 0u32 {
+        if light {
+            aux[56] = 0.08 + pulse * 0.4
+            aux[57] = 0.38
+            aux[58] = 0.68
+            aux[60] = 0.78
+            aux[61] = 0.14
+            aux[62] = 0.32
+        } else {
+            aux[56] = 0.20 + pulse * 0.5
+            aux[57] = 0.66
+            aux[58] = 0.94
+            aux[60] = 0.96
+            aux[61] = 0.26
+            aux[62] = 0.52
+        }
+    } else if mode == 1u32 {
+        if light {
+            aux[56] = 0.24
+            aux[57] = 0.30
+            aux[58] = 0.44
+            aux[60] = 0.78
+            aux[61] = 0.46
+            aux[62] = 0.10
+        } else {
+            aux[56] = 0.30 + pulse * 0.3
+            aux[57] = 0.42
+            aux[58] = 0.66
+            aux[60] = 1.00
+            aux[61] = 0.64
+            aux[62] = 0.18
+        }
+    } else {
+        if light {
+            aux[56] = 0.06
+            aux[57] = 0.42
+            aux[58] = 0.76
+            aux[60] = 0.84
+            aux[61] = 0.22
+            aux[62] = 0.16
+        } else {
+            aux[56] = 0.14 + pulse * 0.4
+            aux[57] = 0.84
+            aux[58] = 0.98
+            aux[60] = 1.00
+            aux[61] = 0.34
+            aux[62] = 0.20
+        }
+    }
+    aux[59] = 1.0
+    aux[63] = gw_abi.clamp_f32(1.0 + shock_amp * 0.5, 1.0, 2.0)
+}
+
+priv fn pack_scene(
+    state: [f32],
+    mut aux: [f32],
+    mut uniforms: [f32],
+    time: f32,
+    dt: f32,
+    aspect: f32,
+    px: f32,
+    py: f32,
+    pdown: u32,
+    mode: u32,
+    steps: u32,
+    ticks: f32,
+    twist: f32,
+    orbit: f32,
+    theme_light: u32,
+    gpu_compute: u32,
+    ring_slot: u32,
+) {
+    let yaw: f32 = state[ST_YAW]
+    let pitch: f32 = state[ST_PITCH]
+    let dist: f32 = state[ST_CAM_DIST]
+    let shock_amp: f32 = state[ST_SHOCK_AMP]
+    let shock_phase: f32 = state[ST_SHOCK_PHASE]
+    let shock_x: f32 = state[ST_SHOCK_X]
+    let shock_y: f32 = state[ST_SHOCK_Y]
+
+    let cp: f32 = std.f32.cos(pitch)
+    let cam_x: f32 = std.f32.sin(yaw) * cp * dist
+    let cam_y: f32 = std.f32.sin(pitch) * dist
+    let cam_z: f32 = std.f32.cos(yaw) * cp * dist
+
+    let hash: u64 = gw_abi.FNV_OFFSET
+    hash = gw_abi.fnv_mix(hash, std.f32.to_bits(cam_x).to_u64())
+    hash = gw_abi.fnv_mix(hash, std.f32.to_bits(cam_y).to_u64())
+    hash = gw_abi.fnv_mix(hash, std.f32.to_bits(cam_z).to_u64())
+    hash = gw_abi.fnv_mix(hash, std.f32.to_bits(shock_amp).to_u64())
+
+    let energy_sum: f32 = 0.0
+    for i in 0..NUM_NODES {
+        let fi: f32 = i.to_f32()
+        let base_ang: f32 = fi * (std.f32.TAU / 8.0) + time * (0.38 + (i % 3).to_f32() * 0.13) * (0.35 + orbit * 0.65)
+        let elev_ang: f32 = fi * 0.87 + time * (0.59 + (i % 2).to_f32() * 0.24)
+        let spr: f32 = state[ST_NODE_OFF + i]
+
+        let ring_r: f32 = 0.72 + 0.30 * std.f32.sin(time * 0.52 + fi * 1.29) + spr
+        let x: f32 = std.f32.cos(base_ang) * ring_r
+        let y: f32 = std.f32.sin(elev_ang) * (0.48 + 0.18 * std.f32.cos(fi * 1.9 + time * 0.42)) + spr * 0.35
+        let z: f32 = std.f32.sin(base_ang) * ring_r
+        let rad: f32 = gw_abi.clamp_f32(0.22 + 0.09 * std.f32.sin(time * 0.85 + fi * 1.65) + spr * 0.16 + shock_amp * 0.08, 0.12, 0.62)
+
+        let ab: u64 = i * 4
+        aux[ab] = gw_abi.safe_f32(x, 0.0)
+        aux[ab + 1] = gw_abi.safe_f32(y, 0.0)
+        aux[ab + 2] = gw_abi.safe_f32(z, 0.0)
+        aux[ab + 3] = gw_abi.safe_f32(rad, 0.22)
+        energy_sum += std.f32.abs(spr) + shock_amp * 0.5
+
+        hash = gw_abi.fnv_mix(hash, std.f32.to_bits(aux[ab]).to_u64())
+        hash = gw_abi.fnv_mix(hash, std.f32.to_bits(aux[ab + 1]).to_u64())
+        hash = gw_abi.fnv_mix(hash, std.f32.to_bits(aux[ab + 2]).to_u64())
+        hash = gw_abi.fnv_mix(hash, std.f32.to_bits(aux[ab + 3]).to_u64())
+    }
+
+    // scene[8..11]: camera, orientation/shock, params, pointer/theme.
+    aux[32] = cam_x
+    aux[33] = cam_y
+    aux[34] = cam_z
+    aux[35] = dist
+    aux[36] = yaw
+    aux[37] = pitch
+    aux[38] = shock_amp
+    aux[39] = shock_phase
+    aux[40] = mode.to_f32()
+    aux[41] = twist
+    aux[42] = orbit
+    aux[43] = steps.to_f32()
+    aux[44] = shock_x
+    aux[45] = shock_y
+    aux[46] = time
+    aux[47] = if theme_light != 0u32 { 1.0 } else { 0.0 }
+
+    // scene[12..15]: harmonic wave coefficients and color accents.
+    write_accents(mut aux, mode, theme_light, time, twist, orbit, px, py, pdown, shock_amp, shock_phase)
+
+    let hash_lo: u32 = (hash & 0xffff_ffffu64).to_u32()
+    let hash_hi: u32 = (hash >> 32u64).to_u32()
+    // meta0: (time, dt, aspect, px)
+    uniforms[0] = time
+    uniforms[1] = dt
+    uniforms[2] = aspect
+    uniforms[3] = px
+    // meta1: (py, pdown, mode, steps)
+    uniforms[4] = py
+    uniforms[5] = if pdown != 0u32 { 1.0 } else { 0.0 }
+    uniforms[6] = mode.to_f32()
+    uniforms[7] = steps.to_f32()
+    // meta2: (ticks, energy, param0_disp, hash_lo_bits)
+    uniforms[8] = ticks
+    uniforms[9] = energy_sum / NUM_NODES.to_f32()
+    uniforms[10] = shock_amp
+    uniforms[11] = std.f32.from_bits(hash_lo)
+    // meta3: (hash_hi_bits, p0_twist, p1_orbit, theme_light)
+    uniforms[12] = std.f32.from_bits(hash_hi)
+    uniforms[13] = twist
+    uniforms[14] = orbit
+    uniforms[15] = if theme_light != 0u32 { 1.0 } else { 0.0 }
+    // meta4: (cam_x, cam_y, cam_z, shock_amp)
+    uniforms[16] = cam_x
+    uniforms[17] = cam_y
+    uniforms[18] = cam_z
+    uniforms[19] = shock_amp
+    // meta5: (shock_phase, cam_dist, gpu_compute, ring_slot)
+    uniforms[20] = shock_phase
+    uniforms[21] = dist
+    uniforms[22] = if gpu_compute != 0u32 { 1.0 } else { 0.0 }
+    uniforms[23] = ring_slot.to_f32()
+}
+
+@export("cart_ctrl_len")
+pub fn cart_ctrl_len() -> u32 { gw_abi.CTRL_LEN.to_u32() }
+
+@export("cart_cmd_capacity")
+pub fn cart_cmd_capacity() -> u32 { gw_abi.CMD_BUF_LEN.to_u32() }
+
+@export("cart_desc")
+pub fn cart_desc(mut out: [u32]) -> u32 {
+    let meta_bytes: [u8] = META_JSON
+    gw_abi.write_desc(
+        mut out,
+        CART_ID,
+        gw_abi.CART_KIND_CUSTOM_SHADER,
+        gw_abi.CAP_GPU_COMPUTE | gw_abi.CAP_CPU_FALLBACK | gw_abi.CAP_INTERACTIVE_DRAG | gw_abi.CAP_CUSTOM_SHADER | gw_abi.CAP_SEMANTIC_TREE,
+        128u32,
+        128u32,
+        48u32,
+        48u32,
+        STATE_LEN.to_u32(),
+        STATE_LEN.to_u32(),
+        AUX_LEN.to_u32(),
+        AUX_LEN.to_u32(),
+        gw_abi.UNIFORM_LEN.to_u32(),
+        meta_bytes.len().to_u32(),
+    )
+}
+
+@export("cart_meta_json")
+pub fn cart_meta_json(mut out: [u8]) -> u32 {
+    gw_abi.copy_meta_json(META_JSON, mut out)
+}
+
+@export("cart_init")
+pub fn cart_init(
+    mut ctrl: [u32],
+    mut state: [f32],
+    mut aux: [f32],
+    mut uniforms: [f32],
+    count: u32,
+    seed: u32,
+    gpu_compute: u32,
+) -> u32 {
+    if !buffers_ok(ctrl, state, aux, uniforms) { return 0u32 }
+    let steps: u32 = clamp_steps(count)
+    for k in 0..STATE_LEN {
+        state[k] = 0.0
+    }
+    let rng: u32 = gw_abi.splitmix32(seed ^ 0x464f_5205u32)
+    let yaw0: f32 = ((rng & 0xffffu32).to_f32() / 65535.0) * 0.8 - 0.4
+    state[ST_YAW] = yaw0
+    state[ST_PITCH] = 0.30
+    state[ST_CAM_DIST] = 3.75
+
+    for i in 0..NUM_NODES {
+        rng = gw_abi.splitmix32(rng)
+        let j: f32 = (((rng >> 8u32) & 0xffffu32).to_f32() / 65535.0 - 0.5) * 0.16
+        state[ST_NODE_OFF + i] = j
+        state[ST_NODE_VEL + i] = 0.0
+    }
+
+    gw_abi.lifecycle_init(mut ctrl, steps, gpu_compute)
+    pack_scene(state, mut aux, mut uniforms, 0.0, 0.016, 1.6, 0.0, 0.0, 0u32, 0u32, steps, 0.0, 0.65, 0.85, 0u32, gpu_compute, 0u32)
+    steps
+}
+
+@export("cart_action")
+pub fn cart_action(
+    mut ctrl: [u32],
+    mut state: [f32],
+    count: u32,
+    px: f32,
+    py: f32,
+    strength: f32,
+    radius: f32,
+    gpu_compute: u32,
+) -> u32 {
+    let _ = count
+    let _ = radius
+    let _ = gpu_compute
+    if ctrl.len() < gw_abi.CTRL_LEN || state.len() < STATE_LEN { return 0u32 }
+    let cstr: f32 = gw_abi.clamp_f32(gw_abi.safe_f32(strength, 2.2), 0.2, 5.0)
+    state[ST_SHOCK_AMP] = gw_abi.clamp_f32(state[ST_SHOCK_AMP] + cstr * 0.48, 0.0, 1.8)
+    state[ST_SHOCK_PHASE] = 0.0
+    state[ST_SHOCK_X] = gw_abi.clamp_f32(gw_abi.safe_f32(px, 0.0), -2.5, 2.5)
+    state[ST_SHOCK_Y] = gw_abi.clamp_f32(gw_abi.safe_f32(py, 0.0), -2.0, 2.0)
+    state[ST_YAW_VEL] += gw_abi.clamp_f32(gw_abi.safe_f32(px, 0.0), -1.0, 1.0) * 0.65
+
+    for i in 0..NUM_NODES {
+        let sign: f32 = if (i & 1) == 0 { 1.0 } else { 0.72 }
+        state[ST_NODE_VEL + i] = gw_abi.clamp_f32(state[ST_NODE_VEL + i] + cstr * 1.5 * sign, -8.0, 8.0)
+    }
+    NUM_NODES.to_u32()
+}
+
+@export("cart_retire_fence")
+pub fn cart_retire_fence(mut ctrl: [u32], epoch: u32, device_gen: u32, serial: u32) -> u32 {
+    gw_abi.lifecycle_retire_fence(mut ctrl, epoch, device_gen, serial)
+}
+
+@export("cart_device_lost")
+pub fn cart_device_lost(mut ctrl: [u32], new_device_gen: u32) -> u32 {
+    gw_abi.lifecycle_device_lost(mut ctrl, new_device_gen)
+}
+
+pub fn plan_frame_with_sink(
+    mut ctrl: [u32],
+    mut cmd: [u32],
+    mut state: [f32],
+    mut aux: [f32],
+    mut uniforms: [f32],
+    count: u32,
+    dt: f32,
+    aspect: f32,
+    px: f32,
+    py: f32,
+    pdown: u32,
+    mode: u32,
+    p0: f32,
+    p1: f32,
+    theme_light: u32,
+    gpu_compute: u32,
+) -> u32 needs { gw_abi.GpuSink } {
+    if cmd.len() < gw_abi.CMD_BUF_LEN || !buffers_ok(ctrl, state, aux, uniforms) { return 0u32 }
+
+    let slot: gw_abi.RingSlot = match gw_abi.lifecycle_acquire_slot(mut ctrl) {
+        Option.Some(s) => s
+        Option.None => { return 0u32 }
+    }
+    let slot_u32: u32 = slot.to_u64().to_u32()
+
+    let steps: u32 = clamp_steps(count)
+    let m: gw_abi.CartMode = gw_abi.normalize_mode(mode)
+    let m_u32: u32 = m.to_u64().to_u32()
+    let cdt: f32 = gw_abi.clamp_f32(gw_abi.safe_f32(dt, 0.016), 0.0001, 0.05)
+    let caspect: f32 = gw_abi.clamp_f32(gw_abi.safe_f32(aspect, 1.6), 0.25, 4.0)
+    let cpx: f32 = gw_abi.clamp_f32(gw_abi.safe_f32(px, 0.0), -caspect * 1.2, caspect * 1.2)
+    let cpy: f32 = gw_abi.clamp_f32(gw_abi.safe_f32(py, 0.0), -1.2, 1.2)
+    let twist: f32 = gw_abi.clamp_f32(gw_abi.safe_f32(p0, 0.65), 0.0, 2.0)
+    let orbit: f32 = gw_abi.clamp_f32(gw_abi.safe_f32(p1, 0.85), 0.0, 2.5)
+
+    // Orbital camera drag with inertia + gentle auto-orbit.
+    if pdown != 0u32 && state[ST_PREV_PDOWN] > 0.5 {
+        let dx: f32 = cpx - state[ST_PREV_PX]
+        let dy: f32 = cpy - state[ST_PREV_PY]
+        state[ST_YAW_VEL] = gw_abi.clamp_f32(state[ST_YAW_VEL] - dx * 4.5, -5.0, 5.0)
+        state[ST_PITCH_VEL] = gw_abi.clamp_f32(state[ST_PITCH_VEL] + dy * 3.8, -4.0, 4.0)
+    }
+    state[ST_PREV_PDOWN] = if pdown != 0u32 { 1.0 } else { 0.0 }
+    state[ST_PREV_PX] = cpx
+    state[ST_PREV_PY] = cpy
+
+    let cam_damp: f32 = gw_abi.clamp_f32(1.0 - 4.2 * cdt, 0.1, 1.0)
+    state[ST_YAW_VEL] *= cam_damp
+    state[ST_PITCH_VEL] *= cam_damp
+    state[ST_YAW] += (state[ST_YAW_VEL] + orbit * 0.42) * cdt
+    state[ST_PITCH] = gw_abi.clamp_f32(state[ST_PITCH] + state[ST_PITCH_VEL] * cdt, -0.95, 0.95)
+    if state[ST_YAW] > std.f32.TAU * 100.0 { state[ST_YAW] -= std.f32.TAU * 100.0 }
+
+    // Decay shockwave ring.
+    state[ST_SHOCK_AMP] = gw_abi.clamp_f32(state[ST_SHOCK_AMP] * (1.0 - 1.75 * cdt), 0.0, 2.0)
+    state[ST_SHOCK_PHASE] = gw_abi.clamp_f32(state[ST_SHOCK_PHASE] + cdt * 2.4, 0.0, 12.0)
+
+    // Spring-damped recoil for each of the 8 crystal attractor nodes.
+    let stiffness: f32 = 36.0
+    let spr_damp: f32 = 5.2
+    for i in 0..NUM_NODES {
+        let x: f32 = state[ST_NODE_OFF + i]
+        let v: f32 = state[ST_NODE_VEL + i]
+        let acc: f32 = -stiffness * x - spr_damp * v
+        let nv: f32 = v + acc * cdt
+        let nx: f32 = gw_abi.clamp_f32(x + nv * cdt, -0.85, 0.95)
+        state[ST_NODE_OFF + i] = gw_abi.safe_f32(nx, 0.0)
+        state[ST_NODE_VEL + i] = gw_abi.safe_f32(nv, 0.0)
+    }
+
+    let time: f32 = gw_abi.safe_f32(uniforms[0], 0.0) + cdt
+    let ticks: f32 = gw_abi.safe_f32(uniforms[8], 0.0) + 1.0
+    let epoch: u32 = ctrl[gw_abi.CTRL_EPOCH]
+    let dev_gen: u32 = ctrl[gw_abi.CTRL_DEVICE_GEN]
+    let serial: u32 = ctrl[gw_abi.CTRL_NEXT_SERIAL]
+    let res_gen: u32 = ctrl[gw_abi.CTRL_RES_GEN]
+    let ring_off: u32 = slot_u32 * gw_abi.align_up_u32(gw_abi.UNIFORM_BYTES, gw_abi.RING_SLOT_ALIGN)
+
+    pack_scene(
+        state, mut aux, mut uniforms, time, cdt, caspect, cpx, cpy,
+        pdown, m_u32, steps, ticks, twist, orbit, theme_light, gpu_compute, slot_u32,
+    )
+
+    let clear_r: u32 = std.f32.to_bits(if theme_light != 0u32 { 0.955 } else { 0.025 })
+    let clear_g: u32 = std.f32.to_bits(if theme_light != 0u32 { 0.960 } else { 0.035 })
+    let clear_b: u32 = std.f32.to_bits(if theme_light != 0u32 { 0.975 } else { 0.058 })
+    let clear_a: u32 = std.f32.to_bits(1.0)
+
+    let cc: u32 = 0u32
+    let upload_bytes: u32 = gw_abi.UNIFORM_BYTES + AUX_BYTES
+    cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_BEGIN_FRAME, epoch, dev_gen, serial, slot_u32, ring_off, 0u32, 0u32)
+    cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_UPLOAD_BUFFER, gw_abi.BUF_UNIFORM_RING, ring_off, gw_abi.SRC_UNIFORMS, 0u32, gw_abi.UNIFORM_BYTES, 0u32, 0u32)
+
+    if ctrl[gw_abi.CTRL_RETIRED_PENDING] != 0u32 {
+        cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_RETIRE_RESOURCE, ctrl[gw_abi.CTRL_RETIRED_RES_GEN], 0u32, 0u32, 0u32, 0u32, 0u32, 0u32)
+        ctrl[gw_abi.CTRL_RETIRED_PENDING] = 0u32
+    }
+    ctrl[gw_abi.CTRL_GPU_DIRTY] = 0u32
+
+    cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_UPLOAD_BUFFER, gw_abi.BUF_SCENE_AUX, 0u32, gw_abi.SRC_AUX, 0u32, AUX_BYTES, 0u32, 0u32)
+    cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_BEGIN_RENDER_PASS, clear_r, clear_g, clear_b, clear_a, 0u32, 0u32, 0u32)
+    cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_DRAW_FULLSCREEN, gw_abi.PIPE_RENDER_CUSTOM_FS, 0u32, 3u32, 1u32, ring_off, theme_light, steps)
+    cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_END_RENDER_PASS, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32)
+    cc = gw_abi.GpuSink.emit(mut cmd, cc, gw_abi.CMD_SUBMIT_FENCE, epoch, dev_gen, serial, slot_u32, res_gen, 0u32, 0u32)
+
+    gw_abi.lifecycle_commit_slot(mut ctrl, slot, serial)
+    ctrl[gw_abi.CTRL_LAST_CMDS] = cc
+    ctrl[gw_abi.CTRL_LAST_UPLOAD] = upload_bytes
+    gw_abi.GpuSink.finish(mut cmd, cc, upload_bytes, slot, serial, ctrl[gw_abi.CTRL_IN_FLIGHT], 0u32)
+    cc
+}
+
+@export("cart_plan_frame")
+pub fn cart_plan_frame(
+    mut ctrl: [u32],
+    mut cmd: [u32],
+    mut state: [f32],
+    mut aux: [f32],
+    mut uniforms: [f32],
+    count: u32,
+    dt: f32,
+    aspect: f32,
+    px: f32,
+    py: f32,
+    pdown: u32,
+    mode: u32,
+    p0: f32,
+    p1: f32,
+    theme_light: u32,
+    gpu_compute: u32,
+) -> u32 {
+    provide { gw_abi.GpuSink.CmdStream } {
+        plan_frame_with_sink(
+            mut ctrl, mut cmd, mut state, mut aux, mut uniforms,
+            count, dt, aspect, px, py, pdown, mode, p0, p1, theme_light, gpu_compute,
+        )
+    }
+}
+
+pub fn semantic_json_with_sink(
+    ctrl: [u32],
+    state: [f32],
+    aux: [f32],
+    uniforms: [f32],
+    mut out: [u8],
+) -> u32 needs { gw_abi.SceneSink } {
+    if !buffers_ok(ctrl, state, aux, uniforms) || out.len() == 0 { return 0u32 }
+    let mode_u32: u32 = gw_abi.normalize_mode(gw_abi.clamp_f32(gw_abi.safe_f32(aux[40], 0.0), 0.0, 2.0).to_u32()).to_u64().to_u32()
+    let hash_lo: u32 = std.f32.to_bits(uniforms[11])
+    let hash_hi: u32 = std.f32.to_bits(uniforms[12])
+    let steps_u32: u32 = clamp_steps(gw_abi.clamp_f32(gw_abi.safe_f32(aux[43], 48.0), 0.0, 256.0).to_u32())
+    let twist: f32 = gw_abi.safe_f32(aux[41], 0.65)
+    let orbit: f32 = gw_abi.safe_f32(aux[42], 0.85)
+    let shock: f32 = gw_abi.safe_f32(aux[38], 0.0)
+    let cam_yaw: f32 = gw_abi.safe_f32(aux[36], 0.0)
+    let cam_pitch: f32 = gw_abi.safe_f32(aux[37], 0.0)
+    let wb: u32 = wgsl_byte_len().to_u32()
+    let gb: u32 = glsl_byte_len().to_u32()
+
+    let p: u32 = gw_abi.SceneSink.begin_doc(mut out, 0u32)
+    p = gw_abi.SceneSink.field_str(mut out, p, "cartridge", "shader_forge", true)
+    p = gw_abi.SceneSink.field_u32(mut out, p, "kind", gw_abi.CART_KIND_CUSTOM_SHADER, true)
+    p = gw_abi.SceneSink.field_str(mut out, p, "mode", mode_name(mode_u32), true)
+    p = gw_abi.SceneSink.field_hex64(mut out, p, "state_hash", hash_lo, hash_hi, true)
+    p = gw_abi.SceneSink.field_u32(mut out, p, "steps", steps_u32, true)
+    p = gw_abi.SceneSink.field_f32_2dp(mut out, p, "twist", twist, true)
+    p = gw_abi.SceneSink.field_f32_2dp(mut out, p, "orbit", orbit, true)
+    p = gw_abi.SceneSink.field_f32_2dp(mut out, p, "shock", shock, true)
+    p = gw_abi.SceneSink.field_u32(mut out, p, "wgsl_bytes", wb, true)
+    p = gw_abi.SceneSink.field_u32(mut out, p, "glsl_bytes", gb, true)
+    p = gw_abi.SceneSink.field_f32_2dp(mut out, p, "cam_yaw", cam_yaw, true)
+    p = gw_abi.SceneSink.field_f32_2dp(mut out, p, "cam_pitch", cam_pitch, true)
+    p = gw_abi.SceneSink.field_u32(mut out, p, "attractors", NUM_NODES.to_u32(), false)
+    gw_abi.SceneSink.end_doc(mut out, p)
+}
+
+@export("cart_semantic_json")
+pub fn cart_semantic_json(
+    ctrl: [u32],
+    state: [f32],
+    aux: [f32],
+    uniforms: [f32],
+    mut out: [u8],
+) -> u32 {
+    provide { gw_abi.SceneSink.JsonWriter } {
+        semantic_json_with_sink(ctrl, state, aux, uniforms, mut out)
+    }
+}
+
+@export("cart_root")
+pub fn root(flag: u32) -> u32 {
+    if flag == ROOT_MAGIC {
+        let desc: [u32; 16] = [0u32; 16]
+        let meta: [u8; 512] = [0u8; 512]
+        let ctrl: [u32; 64] = [0u32; 64]
+        let cmd: [u32; 256] = [0u32; 256]
+        let st: [f32; 64] = [0.0; 64]
+        let aux: [f32; 64] = [0.0; 64]
+        let uni: [f32; 24] = [0.0; 24]
+        let sem: [u8; 512] = [0u8; 512]
+        let sh: [u8; 64] = [0u8; 64]
+        let _ = cart_ctrl_len()
+        let _ = cart_cmd_capacity()
+        let _ = cart_desc(mut desc)
+        let _ = cart_meta_json(mut meta)
+        let _ = cart_init(mut ctrl, mut st, mut aux, mut uni, 48u32, 1u32, 0u32)
+        let _ = cart_action(mut ctrl, mut st, 48u32, 0.0, 0.0, 2.0, 1.0, 0u32)
+        let _ = cart_plan_frame(mut ctrl, mut cmd, mut st, mut aux, mut uni, 48u32, 0.016, 1.6, 0.0, 0.0, 0u32, 0u32, 0.65, 0.85, 0u32, 0u32)
+        let _ = cart_semantic_json(ctrl, st, aux, uni, mut sem)
+        let _ = cart_shader_wgsl(gw_abi.PIPE_RENDER_CUSTOM_FS, mut sh)
+        let _ = cart_shader_glsl(gw_abi.PIPE_RENDER_CUSTOM_FS, mut sh)
+        let ep: u32 = ctrl[gw_abi.CTRL_EPOCH]
+        let dg: u32 = ctrl[gw_abi.CTRL_DEVICE_GEN]
+        let _ = cart_retire_fence(mut ctrl, ep, dg, 1u32)
+        let _ = cart_device_lost(mut ctrl, 2u32)
+    }
+    ROOT_MAGIC
+}

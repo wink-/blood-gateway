@@ -1,0 +1,262 @@
+namespace cart_cad
+
+priv fn popcount_u32(v: u32) -> u32 {
+    let x: u32 = v
+    let c: u32 = 0u32
+    while x != 0u32 {
+        c += x & 1u32
+        x = x >> 1u32
+    }
+    c
+}
+
+priv fn mask_popcount(aux: [f32]) -> u32 {
+    let w0: u32 = std.f32.to_bits(aux[AUX_MASK_BASE])
+    let w1: u32 = std.f32.to_bits(aux[AUX_MASK_BASE + 1])
+    let w2: u32 = std.f32.to_bits(aux[AUX_MASK_BASE + 2])
+    let w3: u32 = std.f32.to_bits(aux[AUX_MASK_BASE + 3])
+    popcount_u32(w0) + popcount_u32(w1) + popcount_u32(w2) + popcount_u32(w3)
+}
+
+priv fn mask_bit(aux: [f32], s: u32) -> bool {
+    let word_idx: u64 = AUX_MASK_BASE + (s >> 5u32).to_u64()
+    let word: u32 = std.f32.to_bits(aux[word_idx])
+    ((word >> (s & 31u32)) & 1u32) != 0u32
+}
+
+priv fn bytes_contain(buf: [u8], len: u64, needle: str) -> bool {
+    let nb: [u8] = needle
+    let nlen: u64 = nb.len()
+    if nlen == 0 { return true }
+    if nlen > len { return false }
+    for i in 0..(len - nlen + 1) {
+        let matched: bool = true
+        for j in 0..nlen {
+            if buf[i + j] != nb[j] {
+                matched = false
+                break
+            }
+        }
+        if matched { return true }
+    }
+    false
+}
+
+test "cad v3 descriptor, capabilities, meta json, and ProgressInt refinement" {
+    assert ProgressInt.check(0u32) is .Some(_)
+    assert ProgressInt.check(27000u32) is .Some(_)
+    assert ProgressInt.check(27001u32) is .None
+
+    let desc: [u32; 16] = [0u32; 16]
+    let meta: [u8; 512] = [0u8; 512]
+    assert cart_desc(mut desc) == 16u32
+    assert desc[0] == gw_abi.ABI_MAGIC
+    assert desc[1] == gw_abi.ABI_VERSION
+    assert desc[1] == 3u32
+    assert desc[2] == 4u32
+    assert desc[3] == gw_abi.CART_KIND_CAD_RIG
+    let want_caps: u32 = gw_abi.CAP_GPU_COMPUTE
+        | gw_abi.CAP_CPU_FALLBACK
+        | gw_abi.CAP_INTERACTIVE_DRAG
+        | gw_abi.CAP_SEMANTIC_TREE
+        | gw_abi.CAP_PATCH_PRODUCER
+        | gw_abi.CAP_DYNAMIC_ASSEMBLY
+    assert desc[4] == want_caps
+    assert desc[9] == 384u32
+    assert desc[11] == 256u32
+
+    let mlen: u32 = cart_meta_json(mut meta)
+    assert mlen > 64u32 && mlen <= 512u32 && mlen == desc[14]
+    assert meta[0] == 123u8
+    assert meta[mlen.to_u64() - 1] == 125u8
+}
+
+test "built-in 3 modes exact conflict metrics and 101-bit mask popcounts" {
+    let ctrl: [u32; 64] = [0u32; 64]
+    let cmd: [u32; 256] = [0u32; 256]
+    let st: [f32; 384] = [0.0; 384]
+    let aux: [f32; 256] = [0.0; 256]
+    let uni: [f32; 24] = [0.0; 24]
+
+    assert cart_init(mut ctrl, mut st, mut aux, mut uni, 0u32, 42u32, 0u32) == 0u32
+    let ep: u32 = ctrl[gw_abi.CTRL_EPOCH]
+
+    // Mode 0: Folding Leaf (100mm) -> 29/101 conflicts, first=36 (9720), synthetic [9720, 17280].
+    let cc0: u32 = cart_plan_frame(mut ctrl, mut cmd, mut st, mut aux, mut uni, 0u32, 0.016, 1.6, 0.0, 0.0, 0u32, 0u32, 0.5, 0.0, 0u32, 0u32)
+    assert cc0 == 7u32
+    assert uni[10] == 29.0
+    assert uni[21] == 36.0
+    assert mask_popcount(aux) == 29u32
+    assert !mask_bit(aux, 35u32)
+    assert mask_bit(aux, 36u32)
+    assert mask_bit(aux, 64u32)
+    assert !mask_bit(aux, 65u32)
+    assert aux[AUX_CONTACT_ACTIVE] == 1.0
+    assert aux[AUX_PENETRATION_MM] >= 0.5
+    assert aux[AUX_CUSTOM_ACTIVE] == 0.0
+    // BUF_SCENE_AUX upload bytes = 5 boxes * 48 B = 240 B (excludes aux[192..207]).
+    assert cmd[gw_abi.CMD_HDR_LEN + 2 * gw_abi.CMD_STRIDE + 5] == 240u32
+    let _ = cart_retire_fence(mut ctrl, ep, 1u32, cmd[5])
+
+    // Mode 1: Slide & Hinge -> 2/101 conflicts, first=0, min_clr ~ -4.23 mm.
+    let cc1: u32 = cart_plan_frame(mut ctrl, mut cmd, mut st, mut aux, mut uni, 0u32, 0.016, 1.6, 0.0, 0.0, 0u32, 1u32, 0.0, 0.0, 0u32, 0u32)
+    assert cc1 == 7u32
+    assert uni[10] == 2.0
+    assert uni[21] == 0.0
+    assert uni[9] > -4.30 && uni[9] < -4.18
+    assert mask_popcount(aux) == 2u32
+    assert mask_bit(aux, 0u32)
+    assert mask_bit(aux, 1u32)
+    assert !mask_bit(aux, 2u32)
+    assert aux[AUX_CONTACT_ACTIVE] == 1.0
+    assert aux[AUX_PENETRATION_MM] > 4.0
+    let _ = cart_retire_fence(mut ctrl, ep, 1u32, cmd[5])
+
+    // Mode 2: Planer Flip Table -> 11/101 conflicts, first=69 (18630), min_clr ~ -0.97 mm.
+    let cc2: u32 = cart_plan_frame(mut ctrl, mut cmd, mut st, mut aux, mut uni, 0u32, 0.016, 1.6, 0.0, 0.0, 0u32, 2u32, 0.69, 0.0, 0u32, 0u32)
+    assert cc2 == 7u32
+    assert uni[10] == 11.0
+    assert uni[21] == 69.0
+    assert uni[9] > -1.05 && uni[9] < -0.90
+    assert mask_popcount(aux) == 11u32
+    assert !mask_bit(aux, 68u32)
+    assert mask_bit(aux, 69u32)
+    assert aux[AUX_CONTACT_ACTIVE] == 1.0
+    assert cmd[gw_abi.CMD_HDR_LEN + 2 * gw_abi.CMD_STRIDE + 5] == 384u32
+    let _ = cart_retire_fence(mut ctrl, ep, 1u32, cmd[5])
+
+    // Snap Worst on Mode 2 jumps directly to sample 69 * 270 = 18630.
+    let snapped: u32 = cart_action(mut ctrl, mut st, 0u32, 0.0, 0.0, 1.0, 1.0, 0u32)
+    assert snapped == 69u32 * SWEEP_STEP
+    let _ = cart_plan_frame(mut ctrl, mut cmd, mut st, mut aux, mut uni, 0u32, 0.016, 1.6, 0.0, 0.0, 0u32, 2u32, 0.0, 0.0, 0u32, 0u32)
+    assert uni[19] == snapped.to_f32()
+}
+
+test "cart_load_assembly executes Linked Slide & Hinge, Four-Bar Parallel Lift, SAT clash, constraint error, and revert" {
+    let ctrl: [u32; 64] = [0u32; 64]
+    let cmd: [u32; 256] = [0u32; 256]
+    let st: [f32; 384] = [0.0; 384]
+    let aux: [f32; 256] = [0.0; 256]
+    let uni: [f32; 24] = [0.0; 24]
+    assert cart_init(mut ctrl, mut st, mut aux, mut uni, 0u32, 9u32, 0u32) == 0u32
+    let ep: u32 = ctrl[gw_abi.CTRL_EPOCH]
+
+    // Template 1: Linked Slide & Hinge (2 joints, 2 parts, 0 constraints -> 8 + 16 + 20 = 44 floats).
+    let link_asm: [f32; 44] = [
+        3001.0, 2.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        // joint 0: carriage slider [200, 0, 0], parent -1
+        1.0, -1.0, 200.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        // joint 1: leaf hinge pivot [0, 0, 20], deg 90, start 0, parent 0
+        2.0, 0.0, 0.0, 0.0, 20.0, 90.0, 0.0, 0.0,
+        // part 0: base (ground, center [50,0,10], size [100,60,20], body)
+        -1.0, 50.0, 0.0, 10.0, 100.0, 60.0, 20.0, 0.0, 0.0, 0.0,
+        // part 1: panel (joint 1, center [70,0,25], size [140,40,10], body)
+        1.0, 70.0, 0.0, 25.0, 140.0, 40.0, 10.0, 0.0, 0.0, 0.0,
+    ]
+    assert cart_load_assembly(mut st, link_asm) == 2u32
+    assert st[ST_CUSTOM_ACTIVE] == 1.0
+
+    // At t = 1.0: carriage shifted +200 X, panel hinged +90 deg -> center (195, 0, 90) CAD = (1.95, 0.90, 0.0) Y-up.
+    assert cart_plan_frame(mut ctrl, mut cmd, mut st, mut aux, mut uni, 0u32, 0.016, 1.6, 0.0, 0.0, 0u32, 0u32, 1.0, 0.0, 0u32, 0u32) == 7u32
+    assert aux[AUX_CUSTOM_ACTIVE] == 1.0
+    assert aux[AUX_JOINT_COUNT] == 2.0
+    assert aux[AUX_PART_COUNT] == 2.0
+    assert aux[AUX_CONSTRAINT_COUNT] == 0.0
+    assert uni[10] == 0.0
+    assert mask_popcount(aux) == 0u32
+    // Box 0 = floor, Box 1 = base, Box 2 = panel (offset 24).
+    assert aux[24] > 1.94 && aux[24] < 1.96
+    assert aux[25] > 0.89 && aux[25] < 0.91
+    assert aux[24 + 11] == 2.0
+    // Upload = (1 floor + 2 parts) * 48 B = 144 B.
+    assert cmd[gw_abi.CMD_HDR_LEN + 2 * gw_abi.CMD_STRIDE + 5] == 144u32
+    let _ = cart_retire_fence(mut ctrl, ep, 1u32, cmd[5])
+
+    // Template 2: Four-Bar Parallel Lift (2 joints, 3 parts including prop, 1 constraint -> 8 + 16 + 30 + 6 = 60 floats).
+    let fourbar: [f32; 60] = [
+        3001.0, 2.0, 3.0, 1.0, 0.0, 0.0, 0.0, 0.0,
+        // joint 0: arm hinge pivot [-40, 0, 0], deg 75, start 0, parent -1
+        2.0, -1.0, -40.0, 0.0, 0.0, 75.0, 0.0, 0.0,
+        // joint 1: tray parallel pivot [-40, 0, 0], deg 75, follower [40, 0, 0], parent -1
+        3.0, -1.0, -40.0, 0.0, 0.0, 75.0, 40.0, 0.0,
+        // part 0: arm bar (joint 0)
+        0.0, 0.0, 0.0, 0.0, 80.0, 12.0, 10.0, 0.0, 0.0, 0.0,
+        // part 1: tray deck (joint 1, stays horizontal)
+        1.0, 40.0, 0.0, 12.0, 90.0, 50.0, 10.0, 0.0, 0.0, 0.0,
+        // part 2: prop obstacle placed right in mid-lift path of tray
+        -1.0, 20.0, 0.0, 52.0, 28.0, 30.0, 28.0, 1.0, 0.0, 0.0,
+        // constraint 0: arm & tray meet at anchor [40, 0, 0], tol 2.0 mm
+        0.0, 1.0, 40.0, 0.0, 0.0, 2.0,
+    ]
+    assert cart_load_assembly(mut st, fourbar) == 3u32
+    assert cart_plan_frame(mut ctrl, mut cmd, mut st, mut aux, mut uni, 0u32, 0.016, 1.6, 0.0, 0.0, 0u32, 0u32, 0.5, 0.0, 0u32, 0u32) == 7u32
+    // Exact loop closure -> constraint error ~ 0 mm.
+    assert aux[AUX_CONSTRAINT_ERR_MM] < 0.01
+    // Mid-travel tray clashes with prop via SAT.
+    assert aux[AUX_CONTACT_ACTIVE] == 1.0
+    assert aux[AUX_PENETRATION_MM] > 5.0
+    assert uni[10] > 0.0
+    assert mask_popcount(aux) == uni[10].to_u32()
+    let _ = cart_retire_fence(mut ctrl, ep, 1u32, cmd[5])
+
+    // Break loop-closure constraint by desyncing tray angle (60 deg vs arm 75 deg).
+    let broken: [f32; 60] = fourbar
+    broken[8 + 8 + 5] = 60.0
+    assert cart_load_assembly(mut st, broken) == 3u32
+    assert cart_plan_frame(mut ctrl, mut cmd, mut st, mut aux, mut uni, 0u32, 0.016, 1.6, 0.0, 0.0, 0u32, 0u32, 1.0, 0.0, 0u32, 0u32) == 7u32
+    assert aux[AUX_CONSTRAINT_ERR_MM] > 15.0
+    assert aux[AUX_CONTACT_ACTIVE] == 1.0
+    let _ = cart_retire_fence(mut ctrl, ep, 1u32, cmd[5])
+
+    // Invalid descriptor / revert clears ST_CUSTOM_ACTIVE and returns to built-in Mode 0 (29/101).
+    let bad_magic: [f32; 8] = [0.0; 8]
+    assert cart_load_assembly(mut st, bad_magic) == 0u32
+    assert st[ST_CUSTOM_ACTIVE] == 0.0
+    assert cart_plan_frame(mut ctrl, mut cmd, mut st, mut aux, mut uni, 0u32, 0.016, 1.6, 0.0, 0.0, 0u32, 0u32, 0.5, 0.0, 0u32, 0u32) == 7u32
+    assert aux[AUX_CUSTOM_ACTIVE] == 0.0
+    assert uni[10] == 29.0
+
+    // Reject out-of-range joint count (> 16) and bad parent index.
+    let bad_cnt: [f32; 8] = [3001.0, 17.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    assert cart_load_assembly(mut st, bad_cnt) == 0u32
+    assert st[ST_CUSTOM_ACTIVE] == 0.0
+}
+
+test "cad v3 passes GpuSink.StrictCheck and SceneSink.StrictSemantic plus overflow latch" {
+    let ctrl: [u32; 64] = [0u32; 64]
+    let cmd: [u32; 256] = [0u32; 256]
+    let st: [f32; 384] = [0.0; 384]
+    let aux: [f32; 256] = [0.0; 256]
+    let uni: [f32; 24] = [0.0; 24]
+    let sem: [u8; 1024] = [0u8; 1024]
+    let tiny: [u8; 32] = [0u8; 32]
+
+    provide { gw_abi.GpuSink.CmdStream, gw_abi.GpuSink.StrictCheck } {
+        assert cart_init(mut ctrl, mut st, mut aux, mut uni, 100u32, 2026u32, 1u32) == 100u32
+        let ep: u32 = ctrl[gw_abi.CTRL_EPOCH]
+
+        assert plan_frame_with_sink(mut ctrl, mut cmd, mut st, mut aux, mut uni, 100u32, 0.016, 1.6, 0.0, 0.0, 0u32, 0u32, 0.45, 0.0, 0u32, 1u32) == 7u32
+        assert cmd[gw_abi.CMD_HDR_LEN + 4 * gw_abi.CMD_STRIDE + 1] == gw_abi.PIPE_RENDER_CAD_RIG
+        assert plan_frame_with_sink(mut ctrl, mut cmd, mut st, mut aux, mut uni, 100u32, 0.016, 1.6, 0.0, 0.0, 0u32, 1u32, 0.45, 0.0, 0u32, 1u32) == 7u32
+        assert plan_frame_with_sink(mut ctrl, mut cmd, mut st, mut aux, mut uni, 100u32, 0.016, 1.6, 0.0, 0.0, 0u32, 2u32, 0.45, 0.0, 0u32, 1u32) == 7u32
+        assert plan_frame_with_sink(mut ctrl, mut cmd, mut st, mut aux, mut uni, 100u32, 0.016, 1.6, 0.0, 0.0, 0u32, 0u32, 0.45, 0.0, 0u32, 1u32) == 0u32
+
+        assert cart_retire_fence(mut ctrl, ep, 1u32, 1u32) == 1u32
+        assert cart_device_lost(mut ctrl, 0u32) == 2u32
+        assert plan_frame_with_sink(mut ctrl, mut cmd, mut st, mut aux, mut uni, 100u32, 0.016, 1.6, 0.0, 0.0, 0u32, 0u32, 0.45, 0.0, 0u32, 1u32) == 8u32
+    }
+
+    provide { gw_abi.SceneSink.JsonWriter, gw_abi.SceneSink.StrictSemantic } {
+        let slen: u32 = semantic_json_with_sink(ctrl, st, aux, uni, mut sem)
+        assert slen > 100u32
+        assert sem[0] == 123u8
+        assert sem[slen.to_u64() - 1] == 125u8
+        assert bytes_contain(sem, slen.to_u64(), "\"cartridge\":\"cad_kinematics\"")
+        assert bytes_contain(sem, slen.to_u64(), "\"kind\":4")
+        assert bytes_contain(sem, slen.to_u64(), "\"samples\":101")
+        assert bytes_contain(sem, slen.to_u64(), "\"state_hash\":\"0x")
+        assert bytes_contain(sem, slen.to_u64(), "\"constraint_err_mm\":")
+    }
+
+    assert cart_semantic_json(ctrl, st, aux, uni, mut tiny) == 0u32
+}

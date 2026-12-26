@@ -1,0 +1,120 @@
+// Embedded WGSL and GLSL ES 3.00 shaders for Cartridge 5: Shader Forge.
+// Single-source emitters measure when `write == false` and copy when `write == true`
+// so shader text is stored once inside the WASM data section with zero heap allocation.
+namespace cart_forge
+
+priv fn put_str(mut out: [u8], pos: u64, s: str, write: bool) -> u64 {
+    let b: [u8] = s
+    let n: u64 = b.len()
+    if write && n <= out.len() && pos <= out.len() - n {
+        for i in 0..n {
+            out[pos + i] = b[i]
+        }
+    }
+    pos + n
+}
+
+priv fn emit_wgsl(mut out: [u8], write: bool) -> u64 {
+    let p: u64 = 0
+    p = put_str(mut out, p, "struct FrameUniforms{meta0:vec4f,meta1:vec4f,meta2:vec4f,meta3:vec4f,meta4:vec4f,meta5:vec4f};\n", write)
+    p = put_str(mut out, p, "@group(0) @binding(0) var<uniform> u:FrameUniforms;\n@group(0) @binding(1) var<storage,read> scene:array<vec4f>;\n", write)
+    p = put_str(mut out, p, "struct VsOut{@builtin(position) pos:vec4f,@location(0) uv:vec2f};\n", write)
+    p = put_str(mut out, p, "@vertex fn vs_main(@builtin(vertex_index) vi:u32)->VsOut{let p=vec2f(f32((vi<<1u)&2u)*2.0-1.0,f32(vi&2u)*2.0-1.0);return VsOut(vec4f(p,0.0,1.0),p);}\n", write)
+    p = put_str(mut out, p, "fn r2(p:vec2f,a:f32)->vec2f{let c=cos(a);let s=sin(a);return vec2f(p.x*c-p.y*s,p.x*s+p.y*c);}\n", write)
+    p = put_str(mut out, p, "fn sn(v:vec3f)->vec3f{return v/(length(v)+1e-5);}\n", write)
+    p = put_str(mut out, p, "fn smin(a:f32,b:f32,k:f32)->f32{let h=saturate(0.5+0.5*(b-a)/max(k,0.01));return mix(b,a,h)-k*h*(1.0-h);}\n", write)
+    p = put_str(mut out, p, "fn bx(p:vec3f,b:vec3f)->f32{let q=abs(p)-b;return length(max(q,vec3f(0.0)))+min(max(q.x,max(q.y,q.z)),0.0);}\n", write)
+    p = put_str(mut out, p, "fn mp(p:vec3f)->vec2f{let t=u.meta0.x;let m=i32(u.meta1.z+0.5);let tw=u.meta3.y;let sk=u.meta4.w;let fl=p.y+1.24;var d=10.0;var mt=1.0;\n", write)
+    p = put_str(mut out, p, "if(m==0){let xz=r2(p.xz,tw*0.9*p.y+sin(t*0.55)*0.25);let q=vec3f(xz.x,p.y,xz.y);let aq=abs(q);", write)
+    p = put_str(mut out, p, "d=max((aq.x+aq.y+aq.z-1.04-0.14*sin(t+u.meta5.x))*0.577,abs(dot(sin(q*2.9),cos(q.yzx*2.9)))*0.34-0.09-0.05*tw);for(var i=0;i<8;i++){let ds=length(p-scene[i].xyz)-scene[i].w;if(ds<d){mt=2.0;}d=smin(d,ds,0.22+0.12*sk);}}\n", write)
+    p = put_str(mut out, p, "else{let xz=r2(p.xz,tw*0.22*p.y);let q=vec3f(abs(xz.x),p.y,abs(xz.y));let v=floor(q*4.0+vec3f(0.5))*0.25;", write)
+    p = put_str(mut out, p, "let g=min(min(bx(q-vec3f(1.05,-0.1,1.05),vec3f(0.2,1.1,0.2)),bx(vec3f(v.x-1.05,fract(v.y*2.0)-0.5,v.z-1.05),vec3f(0.3,0.1,0.3))),bx(vec3f(max(v.x,v.z)-1.05,v.y-0.88,min(v.x,v.z)),vec3f(0.16,0.14,1.18)));", write)
+    p = put_str(mut out, p, "let c=length(p-vec3f(0.0,0.12*sin(t*1.4),0.0))-0.36-0.1*sk;d=min(g,c);if(c<g){mt=2.0;}for(var i=0;i<8;i++){let ds=length(p-scene[i].xyz)-scene[i].w*0.65;if(ds<d){d=ds;mt=2.0;}}}\n", write)
+    p = put_str(mut out, p, "return select(vec2f(d,mt),vec2f(fl,0.0),fl<d);}\n", write)
+    p = put_str(mut out, p, "fn cN(p:vec3f)->vec3f{let e=vec2f(0.003,-0.003);return sn(e.xyy*mp(p+e.xyy).x+e.yyx*mp(p+e.yyx).x+e.yxy*mp(p+e.yxy).x+e.xxx*mp(p+e.xxx).x);}\n", write)
+    p = put_str(mut out, p, "fn vx(ro:vec3f,rd:vec3f,st:i32,lt:bool)->vec3f{let t=u.meta0.x;let sk=u.meta4.w;let bg=select(vec3f(0.03,0.03,0.06),vec3f(0.94,0.95,0.97),lt);", write)
+    p = put_str(mut out, p, "var ac=vec3f(0.0);var ws=0.0;var tr=0.55;let n=min(st,64);let dt=6.0/f32(n);", write)
+    p = put_str(mut out, p, "for(var i=0;i<64;i++){if(i>=n){break;}let rp=ro+rd*tr;let xz=r2(rp.xz,u.meta3.y*1.1*(1.2-0.3*length(rp))+t*(0.4+0.35*u.meta3.z)+rp.y*0.55);let p=vec3f(xz.x,rp.y,xz.y);", write)
+    p = put_str(mut out, p, "let w=sin(p*2.1+vec3f(t*0.9,u.meta5.x,-t*0.7));let sw=abs(dot(sin(p*2.4+w),cos(p.yzx*2.2-w.zxy)));var hl=0.0;", write)
+    p = put_str(mut out, p, "for(var j=0;j<8;j++){let dd=length(rp-scene[j].xyz);hl+=exp(-dd*dd*5.0)*scene[j].w;}", write)
+    p = put_str(mut out, p, "let dn=exp(-length(p)*0.72)*(0.04+0.08*sw+hl*(0.9+sk))*dt;ac+=mix(scene[14].xyz,scene[15].xyz,0.5+0.5*sin(sw*2.0+p.y))*dn;ws+=dn;tr+=dt;}", write)
+    p = put_str(mut out, p, "return select(bg+ac*(1.35+0.6*sk),mix(bg,ac/(ws+1e-4),clamp(ws*1.45,0.0,0.92)),lt);}\n", write)
+    p = put_str(mut out, p, "@fragment fn fs_main(i:VsOut)->@location(0) vec4f{let m=i32(u.meta1.z+0.5);let st=clamp(i32(u.meta1.w+0.5),24,128);let lt=u.meta3.w>0.5;", write)
+    p = put_str(mut out, p, "let ro=u.meta4.xyz;let sk=u.meta4.w;let f=sn(-ro);let r=sn(cross(f,vec3f(0.0,1.0,0.0)));let rd=sn(f*1.85+r*(i.uv.x*max(u.meta0.z,0.25))+cross(r,f)*i.uv.y);", write)
+    p = put_str(mut out, p, "if(m==2){return vec4f(saturate(vx(ro,rd,st,lt)),1.0);}", write)
+    p = put_str(mut out, p, "var ds=0.0;var mt=-1.0;var ht=false;for(var k=0;k<128;k++){if(k>=st){break;}let h=mp(ro+rd*ds);if(h.x<0.003){mt=h.y;ht=true;break;}ds+=h.x;if(ds>14.0){break;}}", write)
+    p = put_str(mut out, p, "let bb=select(vec3f(0.05,0.04,0.07),vec3f(0.87,0.89,0.92),lt);let bt=select(vec3f(0.02,0.03,0.06),vec3f(0.95,0.96,0.98),lt);var col=mix(bb,bt,saturate(i.uv.y*0.5+0.5));", write)
+    p = put_str(mut out, p, "if(ht){let p=ro+rd*ds;let n=cN(p);let ld=sn(vec3f(0.6,0.8,0.4));let df=max(dot(n,ld),0.0);let sc=pow(max(dot(n,sn(ld-rd)),0.0),36.0);", write)
+    p = put_str(mut out, p, "let f0=1.0-max(dot(n,-rd),0.0);let fr=f0*f0*f0;let ao=clamp(mp(p+n*0.16).x*6.25,0.25,1.0);let c1=scene[15].xyz;var al=scene[14].xyz;", write)
+    p = put_str(mut out, p, "if(mt<0.5){let ck=abs(fract((floor(p.x*1.5)+floor(p.z*1.5))*0.5)*2.0);al=select(mix(vec3f(0.08,0.09,0.13),vec3f(0.13,0.14,0.19),ck),mix(vec3f(0.81,0.83,0.86),vec3f(0.9,0.91,0.93),ck),lt);", write)
+    p = put_str(mut out, p, "let dr=length(p.xz-scene[11].xy*0.5)-u.meta5.x*0.95;al+=c1*exp(-dr*dr*14.0)*sk*1.3;}else if(mt>1.5){al=c1;}", write)
+    p = put_str(mut out, p, "col=mix(al*(select(0.2,0.38,lt)*ao+df*0.9)+vec3f(sc*0.45)+c1*fr*(0.6+0.5*sk),bt,clamp(1.0-exp(-ds*ds*0.02),0.0,0.85));}", write)
+    p = put_str(mut out, p, "return vec4f(saturate(col),1.0);}\n", write)
+    p
+}
+
+priv fn emit_glsl(mut out: [u8], write: bool) -> u64 {
+    let p: u64 = 0
+    // CRITICAL: `#version 300 es` MUST start at byte 0 with no leading whitespace.
+    p = put_str(mut out, p, "#version 300 es\nprecision highp float;\nin vec2 vUv;\nout vec4 outColor;\nuniform float uAspect;\nuniform vec4 uMeta[6];\nuniform vec4 uScene[16];\n", write)
+    p = put_str(mut out, p, "vec2 r2(vec2 p,float a){float c=cos(a);float s=sin(a);return vec2(p.x*c-p.y*s,p.x*s+p.y*c);}\n", write)
+    p = put_str(mut out, p, "vec3 sn(vec3 v){return v/(length(v)+1e-5);}\n", write)
+    p = put_str(mut out, p, "float smin(float a,float b,float k){float h=clamp(0.5+0.5*(b-a)/max(k,0.01),0.0,1.0);return mix(b,a,h)-k*h*(1.0-h);}\n", write)
+    p = put_str(mut out, p, "float bx(vec3 p,vec3 b){vec3 q=abs(p)-b;return length(max(q,0.0))+min(max(q.x,max(q.y,q.z)),0.0);}\n", write)
+    p = put_str(mut out, p, "vec2 mp(vec3 p){float t=uMeta[0].x;int m=int(uMeta[1].z+0.5);float tw=uMeta[3].y;float sk=uMeta[4].w;float fl=p.y+1.24;float d=10.0;float mt=1.0;\n", write)
+    p = put_str(mut out, p, "if(m==0){vec3 q=p;q.xz=r2(q.xz,tw*0.9*q.y+sin(t*0.55)*0.25);vec3 aq=abs(q);float oc=(aq.x+aq.y+aq.z-1.04-0.14*sin(t+uMeta[5].x))*0.577;", write)
+    p = put_str(mut out, p, "d=max(oc,abs(dot(sin(q*2.9),cos(q.yzx*2.9)))*0.34-0.09-0.05*tw);for(int i=0;i<8;i++){float ds=length(p-uScene[i].xyz)-uScene[i].w;if(ds<d)mt=2.0;d=smin(d,ds,0.22+0.12*sk);}}\n", write)
+    p = put_str(mut out, p, "else{vec3 q=p;q.xz=abs(r2(q.xz,tw*0.22*q.y));vec3 v=floor(q*4.0+0.5)*0.25;", write)
+    p = put_str(mut out, p, "float ar=min(bx(q-vec3(1.05,-0.1,1.05),vec3(0.22,1.14,0.22)),bx(vec3(v.x-1.05,fract(v.y*2.0)-0.5,v.z-1.05),vec3(0.3,0.09,0.3)));", write)
+    p = put_str(mut out, p, "float g=min(ar,bx(vec3(max(v.x,v.z)-1.05,v.y-0.88,min(v.x,v.z)),vec3(0.16,0.14,1.18)));", write)
+    p = put_str(mut out, p, "float c=length(p-vec3(0.0,0.12*sin(t*1.4),0.0))-0.36-0.1*sk;d=min(g,c);mt=(c<g)?2.0:1.0;for(int i=0;i<8;i++){float ds=length(p-uScene[i].xyz)-uScene[i].w*0.65;if(ds<d){d=ds;mt=2.0;}}}\n", write)
+    p = put_str(mut out, p, "return fl<d?vec2(fl,0.0):vec2(d,mt);}\n", write)
+    p = put_str(mut out, p, "vec3 cN(vec3 p){vec2 e=vec2(0.003,-0.003);return sn(e.xyy*mp(p+e.xyy).x+e.yyx*mp(p+e.yyx).x+e.yxy*mp(p+e.yxy).x+e.xxx*mp(p+e.xxx).x);}\n", write)
+    p = put_str(mut out, p, "vec3 vx(vec3 ro,vec3 rd,int st,bool lt){float t=uMeta[0].x;float sk=uMeta[4].w;vec3 bg=lt?vec3(0.94,0.95,0.97):vec3(0.03,0.03,0.06);", write)
+    p = put_str(mut out, p, "vec3 ac=vec3(0.0);float ws=0.0;float tr=0.55;int n=min(st,64);float dt=6.0/float(n);", write)
+    p = put_str(mut out, p, "for(int i=0;i<64;i++){if(i>=n)break;vec3 rp=ro+rd*tr;vec3 p=rp;p.xz=r2(p.xz,uMeta[3].y*1.1*(1.2-0.3*length(p))+t*(0.4+0.35*uMeta[3].z)+p.y*0.55);", write)
+    p = put_str(mut out, p, "vec3 w=sin(p*2.1+vec3(t*0.9,uMeta[5].x,-t*0.7));float sw=abs(dot(sin(p*2.4+w),cos(p.yzx*2.2-w.zxy)));float hl=0.0;", write)
+    p = put_str(mut out, p, "for(int j=0;j<8;j++){float dd=length(rp-uScene[j].xyz);hl+=exp(-dd*dd*5.0)*uScene[j].w;}", write)
+    p = put_str(mut out, p, "float dn=exp(-length(p)*0.72)*(0.04+0.08*sw+hl*(0.9+sk))*dt;ac+=mix(uScene[14].xyz,uScene[15].xyz,0.5+0.5*sin(sw*2.0+p.y))*dn;ws+=dn;tr+=dt;}", write)
+    p = put_str(mut out, p, "return lt?mix(bg,ac/(ws+1e-4),clamp(ws*1.45,0.0,0.92)):bg+ac*(1.35+0.6*sk);}\n", write)
+    p = put_str(mut out, p, "void main(){vec2 uv=vUv*2.0-1.0;int m=int(uMeta[1].z+0.5);int st=clamp(int(uMeta[1].w+0.5),24,128);bool lt=uMeta[3].w>0.5;", write)
+    p = put_str(mut out, p, "vec3 ro=uMeta[4].xyz;float sk=uMeta[4].w;vec3 f=sn(-ro);vec3 r=sn(cross(f,vec3(0.0,1.0,0.0)));vec3 rd=sn(f*1.85+r*(uv.x*max(uAspect,0.25))+cross(r,f)*uv.y);", write)
+    p = put_str(mut out, p, "if(m==2){outColor=vec4(clamp(vx(ro,rd,st,lt),0.0,1.0),1.0);return;}", write)
+    p = put_str(mut out, p, "float ds=0.0;float mt=-1.0;bool ht=false;for(int k=0;k<128;k++){if(k>=st)break;vec2 h=mp(ro+rd*ds);if(h.x<0.003){mt=h.y;ht=true;break;}ds+=h.x;if(ds>14.0)break;}", write)
+    p = put_str(mut out, p, "vec3 bb=lt?vec3(0.87,0.89,0.92):vec3(0.05,0.04,0.07);vec3 bt=lt?vec3(0.95,0.96,0.98):vec3(0.02,0.03,0.06);vec3 col=mix(bb,bt,clamp(uv.y*0.5+0.5,0.0,1.0));", write)
+    p = put_str(mut out, p, "if(ht){vec3 p=ro+rd*ds;vec3 n=cN(p);vec3 ld=sn(vec3(0.6,0.78,0.44));float df=max(dot(n,ld),0.0);float sc=pow(max(dot(n,sn(ld-rd)),0.0),36.0);", write)
+    p = put_str(mut out, p, "float f0=1.0-max(dot(n,-rd),0.0);float fr=f0*f0*f0;float ao=clamp(mp(p+n*0.16).x*6.25,0.25,1.0);vec3 c1=uScene[15].xyz;vec3 al=uScene[14].xyz;", write)
+    p = put_str(mut out, p, "if(mt<0.5){float ck=abs(fract((floor(p.x*1.5)+floor(p.z*1.5))*0.5)*2.0);al=lt?mix(vec3(0.81,0.83,0.86),vec3(0.9,0.91,0.93),ck):mix(vec3(0.08,0.09,0.13),vec3(0.13,0.14,0.19),ck);", write)
+    p = put_str(mut out, p, "float dr=length(p.xz-uScene[11].xy*0.5)-uMeta[5].x*0.95;al+=c1*exp(-dr*dr*14.0)*sk*1.3;}else if(mt>1.5){al=c1;}", write)
+    p = put_str(mut out, p, "col=mix(al*((lt?0.38:0.2)*ao+df*0.92)+vec3(sc*0.45)+c1*fr*(0.65+0.55*sk),bt,clamp(1.0-exp(-ds*ds*0.018),0.0,0.85));}", write)
+    p = put_str(mut out, p, "outColor=vec4(clamp(col,0.0,1.0),1.0);}\n", write)
+    p
+}
+
+pub fn wgsl_byte_len() -> u64 {
+    let empty: [u8; 0] = []
+    emit_wgsl(mut empty, false)
+}
+
+pub fn glsl_byte_len() -> u64 {
+    let empty: [u8; 0] = []
+    emit_glsl(mut empty, false)
+}
+
+@export("cart_shader_wgsl")
+pub fn cart_shader_wgsl(pipe_id: u32, mut out: [u8]) -> u32 {
+    if pipe_id != gw_abi.PIPE_RENDER_CUSTOM_FS { return 0u32 }
+    let total: u64 = emit_wgsl(mut out, false)
+    if out.len() == 0 { return total.to_u32() }
+    if out.len() < total { return 0u32 }
+    emit_wgsl(mut out, true).to_u32()
+}
+
+@export("cart_shader_glsl")
+pub fn cart_shader_glsl(pipe_id: u32, mut out: [u8]) -> u32 {
+    if pipe_id != gw_abi.PIPE_RENDER_CUSTOM_FS { return 0u32 }
+    let total: u64 = emit_glsl(mut out, false)
+    if out.len() == 0 { return total.to_u32() }
+    if out.len() < total { return 0u32 }
+    emit_glsl(mut out, true).to_u32()
+}

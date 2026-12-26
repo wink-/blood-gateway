@@ -1,0 +1,149 @@
+namespace cart_particles
+
+priv fn buf_contains(buf: [u8], len: u32, needle: str) -> bool {
+    let nd: [u8] = needle
+    let blen: u64 = len.to_u64()
+    let nlen: u64 = nd.len()
+    if nlen == 0 { return true }
+    if nlen > blen || blen > buf.len() { return false }
+    let last: u64 = blen - nlen
+    for i in 0..=last {
+        let matched: bool = true
+        for j in 0..nlen {
+            if buf[i + j] != nd[j] {
+                matched = false
+                break
+            }
+        }
+        if matched { return true }
+    }
+    false
+}
+
+test "particle descriptor and meta json" {
+    let desc: [u32; 16] = [0u32; 16]
+    let meta: [u8; 512] = [0u8; 512]
+    assert cart_desc(mut desc) == 16u32
+    assert desc[0] == 0x4757_5633u32
+    assert desc[0] == gw_abi.ABI_MAGIC
+    assert desc[1] == 3u32
+    assert desc[1] == gw_abi.ABI_VERSION
+    assert desc[2] == 1u32
+    assert desc[3] == gw_abi.CART_KIND_PARTICLES
+    assert (desc[4] & gw_abi.CAP_SEMANTIC_TREE) != 0u32
+    assert (desc[4] & gw_abi.CAP_PATCH_CONSUMER) != 0u32
+    let mlen: u32 = cart_meta_json(mut meta)
+    assert mlen > 64u32 && mlen == desc[14]
+    assert meta[0] == 123u8
+    assert meta[mlen.to_u64() - 1] == 125u8
+}
+
+test "particle GPU 1-pass and 3-pass pass StrictCheck middleware" {
+    provide { gw_abi.GpuSink.CmdStream, gw_abi.GpuSink.StrictCheck } {
+        let ctrl: [u32; 64] = [0u32; 64]
+        let cmd: [u32; 256] = [0u32; 256]
+        let st: [f32; 8] = [0.0; 8]
+        let aux: [f32; 512] = [0.0; 512]
+        let uni: [f32; 24] = [0.0; 24]
+        let n: u32 = 64u32
+
+        assert cart_init(mut ctrl, mut st, mut aux, mut uni, n, 2026u32, 1u32) == n
+        let ep: u32 = ctrl[gw_abi.CTRL_EPOCH]
+
+        // Dirty Vortex frame (1 compute pass + 2 buffer seeds).
+        let c0: u32 = plan_frame_with_sink(mut ctrl, mut cmd, mut st, mut aux, mut uni, n, 0.016, 1.6, 0.0, 0.0, 0u32, 0u32, 0.25, 1.15, 0u32, 1u32)
+        assert c0 == 9u32 && cmd[7] == 1u32
+
+        // Steady Boids frame (3 compute passes, 96 B upload).
+        let c1: u32 = plan_frame_with_sink(mut ctrl, mut cmd, mut st, mut aux, mut uni, n, 0.016, 1.6, 0.1, -0.1, 1u32, 1u32, 0.25, 1.15, 0u32, 1u32)
+        assert c1 == 9u32 && cmd[3] == 96u32 && cmd[7] == 3u32
+
+        // Steady Orbital frame (1 compute pass, 96 B upload).
+        let c2: u32 = plan_frame_with_sink(mut ctrl, mut cmd, mut st, mut aux, mut uni, n, 0.016, 1.6, 0.0, 0.0, 0u32, 2u32, 0.25, 1.15, 0u32, 1u32)
+        assert c2 == 7u32 && cmd[3] == 96u32 && cmd[7] == 1u32
+
+        // Backpressure.
+        assert plan_frame_with_sink(mut ctrl, mut cmd, mut st, mut aux, mut uni, n, 0.016, 1.6, 0.0, 0.0, 0u32, 0u32, 0.25, 1.15, 0u32, 1u32) == 0u32
+
+        assert cart_retire_fence(mut ctrl, ep, 1u32, 3u32) == 1u32
+        assert cart_retire_fence(mut ctrl, ep, 1u32, 1u32) == 1u32
+        assert cart_retire_fence(mut ctrl, ep, 1u32, 2u32) == 1u32
+
+        // Device loss recovery.
+        assert cart_device_lost(mut ctrl, 0u32) == 2u32
+        let cr: u32 = plan_frame_with_sink(mut ctrl, mut cmd, mut st, mut aux, mut uni, n, 0.016, 1.6, 0.0, 0.0, 0u32, 0u32, 0.25, 1.15, 0u32, 1u32)
+        assert cr == 10u32
+    }
+}
+
+test "particle CPU mode is deterministic" {
+    let c1: [u32; 64] = [0u32; 64]
+    let m1: [u32; 256] = [0u32; 256]
+    let s1: [f32; 512] = [0.0; 512]
+    let a1: [f32; 512] = [0.0; 512]
+    let u1: [f32; 24] = [0.0; 24]
+
+    let c2: [u32; 64] = [0u32; 64]
+    let m2: [u32; 256] = [0u32; 256]
+    let s2: [f32; 512] = [0.0; 512]
+    let a2: [f32; 512] = [0.0; 512]
+    let u2: [f32; 24] = [0.0; 24]
+
+    let n: u32 = 64u32
+    assert cart_init(mut c1, mut s1, mut a1, mut u1, n, 1337u32, 0u32) == n
+    assert cart_init(mut c2, mut s2, mut a2, mut u2, n, 1337u32, 0u32) == n
+    let e1: u32 = c1[gw_abi.CTRL_EPOCH]
+    let e2: u32 = c2[gw_abi.CTRL_EPOCH]
+
+    for f in 0..12 {
+        let mode: u32 = (f % 3).to_u32()
+        if f == 4 {
+            let _ = cart_action(mut c1, mut s1, n, 0.2, -0.1, 2.0, 0.8, 0u32)
+            let _ = cart_action(mut c2, mut s2, n, 0.2, -0.1, 2.0, 0.8, 0u32)
+        }
+        assert cart_plan_frame(mut c1, mut m1, mut s1, mut a1, mut u1, n, 0.016, 1.6, 0.1, -0.1, 1u32, mode, 0.25, 1.15, 0u32, 0u32) == 7u32
+        assert cart_plan_frame(mut c2, mut m2, mut s2, mut a2, mut u2, n, 0.016, 1.6, 0.1, -0.1, 1u32, mode, 0.25, 1.15, 0u32, 0u32) == 7u32
+        let _ = cart_retire_fence(mut c1, e1, 1u32, m1[5])
+        let _ = cart_retire_fence(mut c2, e2, 1u32, m2[5])
+    }
+    assert std.f32.to_bits(u1[11]) == std.f32.to_bits(u2[11])
+    assert std.f32.to_bits(u1[12]) == std.f32.to_bits(u2[12])
+}
+
+test "particle semantic json passes StrictSemantic and latches overflow" {
+    let ctrl: [u32; 64] = [0u32; 64]
+    let cmd: [u32; 256] = [0u32; 256]
+    let st: [f32; 8] = [0.0; 8]
+    let aux: [f32; 512] = [0.0; 512]
+    let uni: [f32; 24] = [0.0; 24]
+    let out: [u8; 512] = [0u8; 512]
+    let n: u32 = 64u32
+
+    assert cart_init(mut ctrl, mut st, mut aux, mut uni, n, 42u32, 1u32) == n
+    assert cart_plan_frame(mut ctrl, mut cmd, mut st, mut aux, mut uni, n, 0.016, 1.6, 0.0, 0.0, 0u32, 2u32, 0.25, 1.15, 0u32, 1u32) == 9u32
+
+    let slen: u32 = provide { gw_abi.SceneSink.JsonWriter, gw_abi.SceneSink.StrictSemantic } {
+        semantic_json_with_sink(ctrl, st, aux, uni, mut out)
+    }
+    assert slen > 32u32
+    assert out[0] == 123u8
+    assert out[slen.to_u64() - 1] == 125u8
+    assert buf_contains(out, slen, "\"cartridge\":\"particles\"")
+    assert buf_contains(out, slen, "\"kind\":1")
+    assert buf_contains(out, slen, "\"mode\":2")
+    assert buf_contains(out, slen, "\"entities\":64")
+    assert buf_contains(out, slen, "\"gpu_compute\":true")
+    assert buf_contains(out, slen, "\"avg_speed\":")
+    assert buf_contains(out, slen, "\"max_energy\":")
+    assert buf_contains(out, slen, "\"ticks\":1")
+    assert buf_contains(out, slen, "\"state_hash\":\"0x")
+    assert buf_contains(out, slen, "\"in_flight\":1}")
+
+    // Export wrapper matches and reports 0 on overflow.
+    let out2: [u8; 512] = [0u8; 512]
+    assert cart_semantic_json(ctrl, st, aux, uni, mut out2) == slen
+    let tiny: [u8; 24] = [0u8; 24]
+    assert cart_semantic_json(ctrl, st, aux, uni, mut tiny) == 0u32
+    let empty: [u8; 0] = []
+    assert cart_semantic_json(ctrl, st, aux, uni, mut empty) == 0u32
+}

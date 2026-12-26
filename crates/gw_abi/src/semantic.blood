@@ -1,0 +1,295 @@
+// Zero-allocation streaming JSON serializer service for Gateway v3 semantic trees.
+//
+// Comma convention (IMPORTANT for all cartridges):
+//   `comma: bool` is a **TRAILING** comma.
+//   - When `comma == true`, emits `"key":<val>,`
+//   - When `comma == false`, emits `"key":<val>`
+//   Typical usage:
+//     let p: u32 = SceneSink.begin_doc(mut out, 0u32)
+//     p = SceneSink.field_str(mut out, p, "kind", "cad", true)
+//     p = SceneSink.field_u32(mut out, p, "parts", 2u32, false)
+//     p = SceneSink.end_doc(mut out, p)
+//
+// Overflow latching:
+//   - `begin_doc` writes `{` at `pos` when `pos < out.len()` and returns `pos + 1u32` (or `0u32` on overflow).
+//   - Every other method checks `pos == 0u32` first and immediately returns `0u32`,
+//     so an overflow anywhere in a sequence latches cleanly to `0u32`.
+namespace gw_abi
+
+pub service SceneSink default SceneSink.JsonWriter {
+    fn begin_doc(mut out: [u8], pos: u32) -> u32;
+    fn end_doc(mut out: [u8], pos: u32) -> u32;
+    fn raw(mut out: [u8], pos: u32, text: str) -> u32;
+    fn field_str(mut out: [u8], pos: u32, key: str, val: str, comma: bool) -> u32;
+    fn field_u32(mut out: [u8], pos: u32, key: str, val: u32, comma: bool) -> u32;
+    fn field_i32(mut out: [u8], pos: u32, key: str, val: i32, comma: bool) -> u32;
+    fn field_f32_2dp(mut out: [u8], pos: u32, key: str, val: f32, comma: bool) -> u32;
+    fn field_bool(mut out: [u8], pos: u32, key: str, val: bool, comma: bool) -> u32;
+    fn field_hex64(mut out: [u8], pos: u32, key: str, lo: u32, hi: u32, comma: bool) -> u32;
+}
+
+priv fn hex_nibble(n: u8) -> u8 {
+    let v: u8 = n & 0xFu8
+    if v < 10u8 { 48u8 + v } else { 87u8 + v }
+}
+
+priv fn write_byte_unchecked_zero(mut out: [u8], pos: u32, b: u8) -> u32 {
+    let p: u64 = pos.to_u64()
+    if p >= out.len() || p >= 0xFFFF_FFFFu64 { return 0u32 }
+    out[p] = b
+    (p + 1).to_u32()
+}
+
+priv fn write_byte(mut out: [u8], pos: u32, b: u8) -> u32 {
+    if pos == 0u32 { return 0u32 }
+    write_byte_unchecked_zero(mut out, pos, b)
+}
+
+priv fn write_bytes(mut out: [u8], pos: u32, data: [u8]) -> u32 {
+    if pos == 0u32 { return 0u32 }
+    let n: u64 = data.len()
+    if n == 0 { return pos }
+    let p: u64 = pos.to_u64()
+    if n > out.len() || p > out.len() - n || p + n > 0xFFFF_FFFFu64 { return 0u32 }
+    for i in 0..n {
+        out[p + i] = data[i]
+    }
+    (p + n).to_u32()
+}
+
+priv fn write_raw_str(mut out: [u8], pos: u32, text: str) -> u32 {
+    let data: [u8] = text
+    write_bytes(mut out, pos, data)
+}
+
+priv fn write_escaped_byte(mut out: [u8], pos: u32, b: u8) -> u32 {
+    if pos == 0u32 { return 0u32 }
+    if b == 34u8 {
+        let p1: u32 = write_byte(mut out, pos, 92u8)
+        write_byte(mut out, p1, 34u8)
+    } else if b == 92u8 {
+        let p1: u32 = write_byte(mut out, pos, 92u8)
+        write_byte(mut out, p1, 92u8)
+    } else if b == 8u8 {
+        let p1: u32 = write_byte(mut out, pos, 92u8)
+        write_byte(mut out, p1, 98u8)
+    } else if b == 12u8 {
+        let p1: u32 = write_byte(mut out, pos, 92u8)
+        write_byte(mut out, p1, 102u8)
+    } else if b == 10u8 {
+        let p1: u32 = write_byte(mut out, pos, 92u8)
+        write_byte(mut out, p1, 110u8)
+    } else if b == 13u8 {
+        let p1: u32 = write_byte(mut out, pos, 92u8)
+        write_byte(mut out, p1, 114u8)
+    } else if b == 9u8 {
+        let p1: u32 = write_byte(mut out, pos, 92u8)
+        write_byte(mut out, p1, 116u8)
+    } else if b < 32u8 {
+        let p: u32 = write_raw_str(mut out, pos, "\\u00")
+        p = write_byte(mut out, p, hex_nibble(b >> 4u8))
+        write_byte(mut out, p, hex_nibble(b & 0xFu8))
+    } else {
+        write_byte(mut out, pos, b)
+    }
+}
+
+priv fn write_json_str(mut out: [u8], pos: u32, text: str) -> u32 {
+    if pos == 0u32 { return 0u32 }
+    let p: u32 = write_byte(mut out, pos, 34u8)
+    if p == 0u32 { return 0u32 }
+    let data: [u8] = text
+    let n: u64 = data.len()
+    for i in 0..n {
+        p = write_escaped_byte(mut out, p, data[i])
+        if p == 0u32 { return 0u32 }
+    }
+    write_byte(mut out, p, 34u8)
+}
+
+priv fn write_key_colon(mut out: [u8], pos: u32, key: str) -> u32 {
+    if pos == 0u32 { return 0u32 }
+    let p: u32 = write_json_str(mut out, pos, key)
+    write_byte(mut out, p, 58u8)
+}
+
+priv fn write_trailing_comma(mut out: [u8], pos: u32, comma: bool) -> u32 {
+    if pos == 0u32 { return 0u32 }
+    if comma {
+        write_byte(mut out, pos, 44u8)
+    } else {
+        pos
+    }
+}
+
+priv fn write_u64_dec(mut out: [u8], pos: u32, val: u64) -> u32 {
+    if pos == 0u32 { return 0u32 }
+    if val == 0 {
+        return write_byte(mut out, pos, 48u8)
+    }
+    let digits: [u8; 20] = [0u8; 20]
+    let v: u64 = val
+    let count: u64 = 0
+    while v > 0 {
+        digits[count] = 48u8 + (v % 10).to_u8()
+        v = v / 10
+        count += 1
+    }
+    let p: u64 = pos.to_u64()
+    if count > out.len() || p > out.len() - count || p + count > 0xFFFF_FFFFu64 { return 0u32 }
+    for i in 0..count {
+        out[p + i] = digits[count - 1 - i]
+    }
+    (p + count).to_u32()
+}
+
+priv fn write_hex_u32(mut out: [u8], pos: u32, val: u32) -> u32 {
+    if pos == 0u32 { return 0u32 }
+    let p: u64 = pos.to_u64()
+    if p > out.len() || 8 > out.len() - p || p + 8 > 0xFFFF_FFFFu64 { return 0u32 }
+    for i in 0..8 {
+        let shift: u32 = (7u32 - i.to_u32()) * 4u32
+        let nib: u8 = ((val >> shift) & 0xFu32).to_u8()
+        out[p + i] = hex_nibble(nib)
+    }
+    (p + 8).to_u32()
+}
+
+pub layer SceneSink.JsonWriter: SceneSink {
+    fn begin_doc(mut out: [u8], pos: u32) -> u32 {
+        write_byte_unchecked_zero(mut out, pos, 123u8)
+    }
+
+    fn end_doc(mut out: [u8], pos: u32) -> u32 {
+        write_byte(mut out, pos, 125u8)
+    }
+
+    fn raw(mut out: [u8], pos: u32, text: str) -> u32 {
+        write_raw_str(mut out, pos, text)
+    }
+
+    fn field_str(mut out: [u8], pos: u32, key: str, val: str, comma: bool) -> u32 {
+        let p: u32 = write_key_colon(mut out, pos, key)
+        p = write_json_str(mut out, p, val)
+        write_trailing_comma(mut out, p, comma)
+    }
+
+    fn field_u32(mut out: [u8], pos: u32, key: str, val: u32, comma: bool) -> u32 {
+        let p: u32 = write_key_colon(mut out, pos, key)
+        p = write_u64_dec(mut out, p, val.to_u64())
+        write_trailing_comma(mut out, p, comma)
+    }
+
+    fn field_i32(mut out: [u8], pos: u32, key: str, val: i32, comma: bool) -> u32 {
+        let p: u32 = write_key_colon(mut out, pos, key)
+        if p == 0u32 { return 0u32 }
+        let mag: u64 = if val < 0i32 {
+            p = write_byte(mut out, p, 45u8)
+            if p == 0u32 { return 0u32 }
+            (0i64 - val.to_i64()).to_u64()
+        } else {
+            val.to_i64().to_u64()
+        }
+        p = write_u64_dec(mut out, p, mag)
+        write_trailing_comma(mut out, p, comma)
+    }
+
+    fn field_f32_2dp(mut out: [u8], pos: u32, key: str, val: f32, comma: bool) -> u32 {
+        let p: u32 = write_key_colon(mut out, pos, key)
+        if p == 0u32 { return 0u32 }
+        let v64: f64 = if std.f32.is_finite(val) { val.to_f64() } else { 0.0 }
+        let neg: bool = v64 < 0.0
+        let abs_v: f64 = if neg { 0.0 - v64 } else { v64 }
+        // Clamp extreme finite floats before scaling so `.to_u64()` cannot trap.
+        let clamped: f64 = if abs_v > 1.0e15 { 1.0e15 } else { abs_v }
+        let scaled: u64 = (clamped * 100.0 + 0.5).to_u64()
+        if neg && scaled > 0 {
+            p = write_byte(mut out, p, 45u8)
+            if p == 0u32 { return 0u32 }
+        }
+        let whole: u64 = scaled / 100
+        let frac: u64 = scaled % 100
+        p = write_u64_dec(mut out, p, whole)
+        p = write_byte(mut out, p, 46u8)
+        p = write_byte(mut out, p, 48u8 + (frac / 10).to_u8())
+        p = write_byte(mut out, p, 48u8 + (frac % 10).to_u8())
+        write_trailing_comma(mut out, p, comma)
+    }
+
+    fn field_bool(mut out: [u8], pos: u32, key: str, val: bool, comma: bool) -> u32 {
+        let p: u32 = write_key_colon(mut out, pos, key)
+        p = if val {
+            write_raw_str(mut out, p, "true")
+        } else {
+            write_raw_str(mut out, p, "false")
+        }
+        write_trailing_comma(mut out, p, comma)
+    }
+
+    fn field_hex64(mut out: [u8], pos: u32, key: str, lo: u32, hi: u32, comma: bool) -> u32 {
+        let p: u32 = write_key_colon(mut out, pos, key)
+        p = write_raw_str(mut out, p, "\"0x")
+        p = write_hex_u32(mut out, p, hi)
+        p = write_hex_u32(mut out, p, lo)
+        p = write_byte(mut out, p, 34u8)
+        write_trailing_comma(mut out, p, comma)
+    }
+}
+
+pub layer SceneSink.StrictSemantic: SceneSink needs { SceneSink } {
+    fn begin_doc(mut out: [u8], pos: u32) -> u32 {
+        assert pos == 0u32
+        assert pos.to_u64() < out.len()
+        SceneSink.begin_doc(mut out, pos)
+    }
+
+    fn end_doc(mut out: [u8], pos: u32) -> u32 {
+        assert pos > 0u32 && pos.to_u64() < out.len()
+        let next: u32 = SceneSink.end_doc(mut out, pos)
+        assert next == pos + 1u32
+        assert out[pos.to_u64()] == 125u8
+        next
+    }
+
+    fn raw(mut out: [u8], pos: u32, text: str) -> u32 {
+        assert pos > 0u32 && pos.to_u64() < out.len()
+        SceneSink.raw(mut out, pos, text)
+    }
+
+    fn field_str(mut out: [u8], pos: u32, key: str, val: str, comma: bool) -> u32 {
+        assert pos > 0u32 && pos.to_u64() < out.len()
+        assert key.len() > 0
+        SceneSink.field_str(mut out, pos, key, val, comma)
+    }
+
+    fn field_u32(mut out: [u8], pos: u32, key: str, val: u32, comma: bool) -> u32 {
+        assert pos > 0u32 && pos.to_u64() < out.len()
+        assert key.len() > 0
+        SceneSink.field_u32(mut out, pos, key, val, comma)
+    }
+
+    fn field_i32(mut out: [u8], pos: u32, key: str, val: i32, comma: bool) -> u32 {
+        assert pos > 0u32 && pos.to_u64() < out.len()
+        assert key.len() > 0
+        SceneSink.field_i32(mut out, pos, key, val, comma)
+    }
+
+    fn field_f32_2dp(mut out: [u8], pos: u32, key: str, val: f32, comma: bool) -> u32 {
+        assert pos > 0u32 && pos.to_u64() < out.len()
+        assert key.len() > 0
+        assert std.f32.is_finite(val)
+        SceneSink.field_f32_2dp(mut out, pos, key, val, comma)
+    }
+
+    fn field_bool(mut out: [u8], pos: u32, key: str, val: bool, comma: bool) -> u32 {
+        assert pos > 0u32 && pos.to_u64() < out.len()
+        assert key.len() > 0
+        SceneSink.field_bool(mut out, pos, key, val, comma)
+    }
+
+    fn field_hex64(mut out: [u8], pos: u32, key: str, lo: u32, hi: u32, comma: bool) -> u32 {
+        assert pos > 0u32 && pos.to_u64() < out.len()
+        assert key.len() > 0
+        SceneSink.field_hex64(mut out, pos, key, lo, hi, comma)
+    }
+}

@@ -1,0 +1,9 @@
+Package {
+    name: "cart_cad_kinematics"
+    src: "src"
+    entry: "cart_cad.root"
+    deps: [Dep { name: "gw_abi", source: .Path { path: "../../crates/gw_abi" }, caps: [] }]
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["cart_*"] }
+}

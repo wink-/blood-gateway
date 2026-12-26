@@ -1,0 +1,7 @@
+Package {
+    name: "gw_abi"
+    src: "src"
+    deps: []
+    caps: []
+    test_caps: []
+}
