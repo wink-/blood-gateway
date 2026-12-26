@@ -14,12 +14,12 @@
 
 ## Visual Gallery
 
-Captured directly from the zero-CDN GitHub Pages bundle (`docs/index.html`, `WebGL2 (fallback)`, `0` console/page errors):
+Captured directly from the zero-CDN GitHub Pages bundle (`docs/index.html`, **`WebGPU Compute + Render`** via Dawn + SwiftShader Vulkan, `0` console/page/GPU errors):
 
 | **Marble Arena — 3D Indexed Mesh Physics** | **CAD Motion Lab + Fused 2-Memory Sparks Patchbay** | **Shader Forge — Dynamic WGSL/GLSL/Compute + Time-Travel** |
 | :---: | :---: | :---: |
 | ![Marble Arena — 3D Indexed Mesh Physics](docs/assets/hero-arena.png) | ![CAD Motion Lab + Fused 2-Memory Sparks Patchbay](docs/assets/hero-patchbay.png) | ![Shader Forge — Dynamic WGSL/GLSL/Compute + Time-Travel](docs/assets/hero-forge.png) |
-| Playable 3D arenas (`548–610 tris`, `CMD_DRAW_INDEXED`, `WASD/Arrows + Space + Shift`, WebAudio synth, binary `.STL` export) | `cart_patchbay_fused.wasm` (`2` memories, `0` imports): red folding-leaf contact triggers live sparks + 101-sample sweep bar | Embedded WGSL (`4,811 B`), GLSL ES 3.00 (`4,057 B`), and 64×64 compute WGSL (`1,387 B`) with live editor & Time-Travel scrubber |
+| Playable 3D arenas (`640 v / 564 t` Foundry Ring, `548–610 tris`, `CMD_DRAW_INDEXED`, `WASD/Arrows + Space + Shift`, WebAudio synth, binary `.STL` export) | `cart_patchbay_fused.wasm` (`2` memories, `0` imports): red folding-leaf contact triggers 4,096 GPU compute sparks + 101-sample sweep bar | Embedded WGSL (`5,022 B`, bilinear compute sampling), GLSL ES 3.00 (`4,057 B`), and 64×64 compute WGSL (`1,387 B`) with live editor & Time-Travel scrubber |
 
 ```mermaid
 flowchart LR
@@ -43,7 +43,7 @@ flowchart LR
    | `sdf_raymarch` | `2` | CSG Metaballs, Gyroid Crystal, Boolean Reactor | Blood 3D orbital camera & spring-damped 8-primitive CSG rig emitting 352 B/frame (96 B uniforms + 256 B `BUF_SCENE_AUX`). |
    | `wave_mesh` | `3` | Ripple Basin, Interference Lab, Terrain Synth | Deterministic 2D damped wave PDE solver (`G ≤ 64`, up to 4,096 cells) emitting `[height, nx, nz, energy]` to a lit 3D heightfield mesh. |
    | `cad_kinematics` | `4` | Folding Leaf (100 mm), Slide & Hinge, Planer Flip Table | Integer-progress 3D kinematics, SAT clash detection, 101-bit sweep mask, binary `.STL` export, and `cart_load_assembly` JSON joint-tree solver. |
-   | `shader_forge` | `5` | Hyperbolic Crystal, Voxel Cathedral, Plasma Vortex | Ships WGSL (`4,811 B`), GLSL ES 3.00 (`4,057 B`), and 64×64 reactive wave compute WGSL (`1,387 B`, `PIPE_CUSTOM_COMPUTE = 101`) inside the `.wasm`. |
+   | `shader_forge` | `5` | Hyperbolic Crystal, Voxel Cathedral, Plasma Vortex | Ships WGSL (`5,022 B`), GLSL ES 3.00 (`4,057 B`), and 64×64 reactive wave compute WGSL (`1,387 B`, `PIPE_CUSTOM_COMPUTE = 101`) inside the `.wasm`. |
    | `marble_arena` | `6` | Foundry Ring, Pinball Gauntlet, Sky Islands | Playable 3D Blood physics game streaming indexed triangle meshes (`CMD_DRAW_INDEXED`, `548–610` tris), keyboard (`WASD/Arrows + Space + Shift`), WebAudio synths, and binary `.STL` export. |
 
 2. **Bring Your Own Mesh & Compute (`ABI v4`)**
@@ -72,7 +72,7 @@ flowchart LR
 
 ## Benchmarks
 
-### Gateway v5.1 (ABI v4, Blood `v0.0.23 #304e45c1`, `wasmshake` `0.9.0` attested)
+### Gateway v5.1.1 (ABI v4, Blood `v0.0.23 #304e45c1`, `wasmshake` `0.9.0` attested)
 
 | Artifact | Raw | Node `gzip(9)` | `gzip -9 -n` | `brotli(11)` | Notes |
 | --- | ---: | ---: | ---: | ---: | --- |
@@ -81,13 +81,13 @@ flowchart LR
 | `dist/cart_sdf_raymarch.wasm` | 18,500 B | 8,715 B | 8,531 B | 7,501 B | Shaken (`21,209 B` raw) |
 | `dist/cart_wave_mesh.wasm` | 18,674 B | 9,020 B | 8,860 B | 7,826 B | Shaken (`21,413 B` raw) |
 | `dist/cart_cad_kinematics.wasm` | 33,321 B | 15,047 B | 14,756 B | 12,743 B | Shaken (`37,199 B` raw) |
-| `dist/cart_shader_forge.wasm` | 39,171 B | 15,974 B | 15,204 B | 13,044 B | WGSL + GLSL + Compute inside |
+| `dist/cart_shader_forge.wasm` | 39,463 B | 16,539 B | 15,771 B | 13,351 B | WGSL + GLSL + Compute inside |
 | `dist/cart_marble_arena.wasm` | 41,747 B | 18,352 B | 18,069 B | 15,790 B | Playable 3D physics game |
 | `dist/cart_patchbay_fused.wasm` | 56,065 B | 23,242 B | 22,984 B | 19,024 B | **-368 B** vs sum (`7` ICF funcs, 2 mem) |
 | `examples/hello_cart/hello_cart.wasm` | 21,022 B | 9,088 B | 8,867 B | 7,568 B | 60-second starter kit |
 
-- **7 runtime payloads combined** (`6` shaken cartridges + `cart_patchbay_fused.wasm`): **`230,590 B` raw** · **`101,260 B` gz9** · **`99,115 B` gzip-9-n** · **`85,344 B` Brotli-11**.
-- **Self-contained GitHub Pages bundle (`docs/index.html`):** **`588,772 B` raw** · **`188,229 B` gzip-9** · **`133,065 B` Brotli-11** (0 external CDN scripts; all 7 payloads SHA-256 verified).
+- **7 runtime payloads combined** (`6` shaken cartridges + `cart_patchbay_fused.wasm`): **`230,882 B` raw** · **`101,825 B` gz9** · **`99,682 B` gzip-9-n** · **`85,651 B` Brotli-11**.
+- **Self-contained GitHub Pages bundle (`docs/index.html`):** **`590,116 B` raw** · **`188,833 B` gzip-9** · **`134,037 B` Brotli-11** (0 external CDN scripts; all 7 payloads SHA-256 verified).
 
 ### Blood `v0.0.19` → `v0.0.23` Compiler Upgrade (Baseline ABI v3 Cartridges)
 

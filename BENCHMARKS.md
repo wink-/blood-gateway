@@ -235,3 +235,15 @@ Post-audit hardening covering particle CPU/GPU layout unification, Lipschitz-con
   - `web/index.html`: **`30,250 B` raw** · **`6,305 B` gz9** · **`5,397 B` `brotli(11)`**.
 - **CAD `four_bar_lift` binary `.STL` export:** `2,484 B` (`48` unit-normal triangles).
 
+### v5.1.1 Real WebGPU Fix (`Dawn` + SwiftShader Vulkan E2E)
+
+- **Root cause fixed:** `WGSL_INDEXED_MESH` declared `let target = ...` (`target` is a reserved keyword in W3C WGSL §15.2), causing Dawn parse failure and a black Marble Arena canvas under WebGPU. Renamed to `camTarget`.
+- **Additional WebGPU fixes:** Added bilinear `computeField` sampling (`fn sCF`) to `cart_shader_forge` WGSL (`5,022 B`), smoothed the emissive ramp threshold (`smoothstep(0.93, 0.98, peak)`) in both `WGSL_INDEXED_MESH` and `GLSL_MESH_FS` to remove `0.92` ULP scanline striping, attached `uncapturederror` + init validation `pushErrorScope` / `popErrorScope` + `depthTex` dimension guard in `createWebGPUExecutor`, and added a static WGSL reserved-word guard in `tests/verify_v5.mjs`.
+- **Updated sizes (`v5.1.1`):**
+  - `dist/raw/cart_shader_forge.wasm`: `43,565 B` raw · `17,316 B` gz9 · `16,573 B` `gzip -9 -n` · `13,904 B` `brotli(11)`
+  - `dist/cart_shader_forge.wasm`: `39,463 B` raw · `16,539 B` gz9 · `15,771 B` `gzip -9 -n` · `13,351 B` `brotli(11)`
+  - Combined 7 runtime payloads: `230,882 B` raw · `101,825 B` gz9 · `99,682 B` `gzip -9 -n` · `85,651 B` `brotli(11)`
+  - `docs/index.html`: **`590,116 B` raw** · **`188,833 B` gz9** · **`188,251 B` `gzip -9 -n`** · **`134,037 B` `brotli(11)`**
+  - `dist/blood_gateway_v5.template.html` (gitignored): `286,866 B` raw · `63,286 B` gz9 · `52,129 B` `brotli(11)`
+
+

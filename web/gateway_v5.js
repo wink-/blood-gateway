@@ -1021,8 +1021,8 @@ struct VsOut {
 @vertex
 fn vs_main(in: VsIn) -> VsOut {
   let eye = frame.meta4.xyz;
-  let target = vec3f(frame.meta4.w, 0.35, frame.meta5.x);
-  let fwdRaw = target - eye;
+  let camTarget = vec3f(frame.meta4.w, 0.35, frame.meta5.x);
+  let fwdRaw = camTarget - eye;
   let fwd = select(vec3f(0.0, 0.0, -1.0), normalize(fwdRaw), length(fwdRaw) > 1e-4);
   let rRaw = cross(fwd, vec3f(0.0, 1.0, 0.0));
   let right = select(vec3f(1.0, 0.0, 0.0), normalize(rRaw), length(rRaw) > 1e-4);
@@ -1066,7 +1066,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
   var lit = in.col * (hemi * select(0.46, 0.62, light) + ndl * vec3f(1.0, 0.97, 0.92) * 0.88 + ndf * vec3f(0.52, 0.70, 1.0) * 0.32);
   lit += vec3f(1.0, 0.98, 0.94) * spec * 0.36 + rimTint * rim * select(0.34, 0.16, light);
   let peak = max(in.col.r, max(in.col.g, in.col.b));
-  if (peak > 0.92) { lit += in.col * 0.24; }
+  lit += in.col * (smoothstep(0.93, 0.98, peak) * 0.24);
   let fog = clamp((in.camDist - 14.0) / 38.0, 0.0, 0.72);
   let fogCol = select(vec3f(0.05, 0.08, 0.15), vec3f(0.88, 0.92, 0.96), light);
   return vec4f(clamp(mix(lit, fogCol, fog), vec3f(0.0), vec3f(1.0)), 1.0);
@@ -1493,7 +1493,7 @@ void main() {
   vec3 lit = vCol * (hemi * (light ? 0.62 : 0.46) + ndl * vec3(1.0, 0.97, 0.92) * 0.88 + ndf * vec3(0.52, 0.70, 1.0) * 0.32);
   lit += vec3(1.0, 0.98, 0.94) * spec * 0.36 + rimTint * rim * (light ? 0.16 : 0.34);
   float peak = max(vCol.r, max(vCol.g, vCol.b));
-  if (peak > 0.92) lit += vCol * 0.24;
+  lit += vCol * (smoothstep(0.93, 0.98, peak) * 0.24);
   float fog = clamp((vCamDist - 14.0) / 38.0, 0.0, 0.72);
   vec3 fogCol = light ? vec3(0.88, 0.92, 0.96) : vec3(0.05, 0.08, 0.15);
   fragColor = vec4(clamp(mix(lit, fogCol, fog), 0.0, 1.0), 1.0);
@@ -1977,6 +1977,9 @@ async function createWebGPUExecutor(canvas, onLost) {
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
   if (!adapter) return null;
   const device = await adapter.requestDevice();
+  device.addEventListener('uncapturederror', (ev) => {
+    console.error('[WebGPU uncapturederror]', ev?.error?.message || ev?.error || ev);
+  });
   const ctx = canvas.getContext('webgpu');
   if (!ctx) return null;
   const format = navigator.gpu.getPreferredCanvasFormat();
@@ -2061,12 +2064,13 @@ async function createWebGPUExecutor(canvas, onLost) {
   });
   device.queue.writeBuffer(cadCubeBuf, 0, UNIT_CUBE_VERTS);
 
-  const computeMod = device.createShaderModule({ code: WGSL_COMPUTE });
-  const partMod = device.createShaderModule({ code: WGSL_PARTICLES });
-  const sdfMod = device.createShaderModule({ code: WGSL_SDF });
-  const waveMod = device.createShaderModule({ code: WGSL_WAVE });
-  const cadMod = device.createShaderModule({ code: WGSL_CAD });
-  const meshMod = device.createShaderModule({ code: WGSL_INDEXED_MESH });
+  device.pushErrorScope('validation');
+  const computeMod = device.createShaderModule({ label: 'WGSL_COMPUTE', code: WGSL_COMPUTE });
+  const partMod = device.createShaderModule({ label: 'WGSL_PARTICLES', code: WGSL_PARTICLES });
+  const sdfMod = device.createShaderModule({ label: 'WGSL_SDF', code: WGSL_SDF });
+  const waveMod = device.createShaderModule({ label: 'WGSL_WAVE', code: WGSL_WAVE });
+  const cadMod = device.createShaderModule({ label: 'WGSL_CAD', code: WGSL_CAD });
+  const meshMod = device.createShaderModule({ label: 'WGSL_INDEXED_MESH', code: WGSL_INDEXED_MESH });
 
   const computeLayout = device.createPipelineLayout({ bindGroupLayouts: [computeBgl] });
   const computePipes = {
@@ -2140,6 +2144,11 @@ async function createWebGPUExecutor(canvas, onLost) {
       depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
     }),
   };
+  const initValErr = await device.popErrorScope();
+  if (initValErr) {
+    device.destroy();
+    throw new Error(`WebGPU built-in pipeline validation failed: ${initValErr.message}`);
+  }
 
   const computeBgs = [
     device.createBindGroup({
@@ -2422,9 +2431,18 @@ async function createWebGPUExecutor(canvas, onLost) {
           }
         } else if (op === CMD_BEGIN_RENDER_PASS) {
           if (computePass) { computePass.end(); computePass = null; }
+          const curTex = ctx.getCurrentTexture();
+          if (needsDepth && (depthTex.width !== curTex.width || depthTex.height !== curTex.height)) {
+            depthTex.destroy();
+            depthTex = device.createTexture({
+              size: [Math.max(1, curTex.width), Math.max(1, curTex.height)],
+              format: 'depth24plus',
+              usage: GPUTextureUsage.RENDER_ATTACHMENT,
+            });
+          }
           const desc = {
             colorAttachments: [{
-              view: ctx.getCurrentTexture().createView(),
+              view: curTex.createView(),
               clearValue: { r: f32FromBits(cmdView[b + 1]), g: f32FromBits(cmdView[b + 2]), b: f32FromBits(cmdView[b + 3]), a: f32FromBits(cmdView[b + 4]) },
               loadOp: overlay ? 'load' : 'clear',
               storeOp: 'store',

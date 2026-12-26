@@ -652,8 +652,9 @@ function verifyShaderForge(ex) {
 
   const wgsl = readShaderTwoCall(ex, 'cart_shader_wgsl', PIPE_RENDER_CUSTOM_FS, 'shader_forge');
   const wgslBytes = Buffer.byteLength(wgsl, 'utf8');
-  assert(wgslBytes === 4811, `shader_forge WGSL byte length ${wgslBytes} != 4811`);
+  assert(wgslBytes === 5022, `shader_forge WGSL byte length ${wgslBytes} != 5022`);
   assert(!wgsl.includes('floor(q'), 'shader_forge WGSL must not contain discontinuous floor(q');
+  assert(wgsl.includes('fn sCF('), 'shader_forge WGSL missing bilinear sCF sampler');
   assert(wgsl.includes('0.65') && wgsl.includes('abs(q.y+0.10)-1.02'), 'shader_forge WGSL missing relaxation or cap clamp');
   for (const tok of ['@vertex', '@fragment', 'vs_main', 'fs_main', 'FrameUniforms', '@binding(2)', 'computeField']) {
     assert(wgsl.includes(tok), `shader_forge WGSL missing token "${tok}"`);
@@ -1215,7 +1216,30 @@ verifyFusedPatchbay('dist/cart_patchbay_fused.wasm');
     const block = hostSrc.slice(start, end);
     assert(block.includes('clipZ, cz'), `${name} missing homogeneous clipZ, cz projection`);
   }
-  console.log('OK particle CPU/GPU struct parity ([phase,size,hue,energy]) & homogeneous shader checks');
+  const WGSL_RESERVED = new Set([
+    'target', 'ref', 'self', 'super', 'type', 'using', 'virtual', 'void', 'volatile',
+    'sample', 'smooth', 'filter', 'pass', 'patch', 'layout', 'match', 'namespace',
+    'new', 'null', 'private', 'public', 'static', 'this', 'union', 'unsafe', 'use',
+    'where', 'with', 'yield',
+  ]);
+  const checkWgslReserved = (label, src) => {
+    const clean = src.replace(/\/\/.*$/gm, '');
+    for (const m of clean.matchAll(/\b(?:let|var|const|fn|struct)\s+([A-Za-z_]\w*)\b/g)) {
+      assert(!WGSL_RESERVED.has(m[1]), `${label} declares WGSL reserved word "${m[1]}"`);
+    }
+    for (const m of clean.matchAll(/[(,]\s*([A-Za-z_]\w*)\s*:/g)) {
+      assert(!WGSL_RESERVED.has(m[1]), `${label} uses WGSL reserved word "${m[1]}" as parameter name`);
+    }
+  };
+  for (const m of hostSrc.matchAll(/const (WGSL_[A-Z0-9_]+)\s*=\s*\/\* wgsl \*\/\s*`([\s\S]*?)`;/g)) {
+    checkWgslReserved(m[1], m[2]);
+  }
+  const forgeMod = loadCart('dist/cart_shader_forge.wasm', true);
+  checkWgslReserved('shader_forge_wgsl', readShaderTwoCall(forgeMod.ex, 'cart_shader_wgsl', PIPE_RENDER_CUSTOM_FS, 'shader_forge'));
+  checkWgslReserved('shader_forge_compute_wgsl', readShaderTwoCall(forgeMod.ex, 'cart_compute_wgsl', PIPE_CUSTOM_COMPUTE, 'shader_forge'));
+  const helloMod = loadCart('examples/hello_cart/hello_cart.wasm', true);
+  checkWgslReserved('hello_cart_wgsl', readShaderTwoCall(helloMod.ex, 'cart_shader_wgsl', PIPE_RENDER_CUSTOM_FS, 'hello_cart'));
+  console.log('OK particle CPU/GPU struct parity ([phase,size,hue,energy]), homogeneous shader & WGSL reserved-word checks');
 }
 
 const seq = ['particles', 'sdf_raymarch', 'wave_mesh', 'cad_kinematics', 'shader_forge', 'marble_arena', 'particles'];
